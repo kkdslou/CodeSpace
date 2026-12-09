@@ -1,0 +1,29 @@
+name: Publish CodeSpace 0.6.0 AppImage
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/publish-appimage.yml']
+  workflow_dispatch:
+permissions:
+  actions: read
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Download verified build
+        run: |
+          set -euo pipefail
+          gh run download 48379230509 --name CodeSpace-AppImage-x86_64 --dir release
+          cd release
+          sha256sum -c CodeSpace-0.6.0-x86_64.AppImage.sha256
+          test -s CodeSpace-0.6.0-x86_64.AppImage
+          chmod +x CodeSpace-0.6.0-x86_64.AppImage
+      - name: Publish direct AppImage download
+        run: |
+          set -euo pipefail
+          gh release create v0.6.0 --target 68c190d4ed630cdeb072a92f21d16924da1bb984 --title 'CodeSpace 0.6.0 — AppImage preview' --prerelease --notes 'Linux x86_64 AppImage with bundled official Codex 0.175.0. CI packaging and engine initialization passed. Desktop, sign-in and real project operations require local testing.' release/CodeSpace-0.6.0-x86_64.AppImage release/CodeSpace-0.6.0-x86_64.AppImage.sha256
