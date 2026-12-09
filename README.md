@@ -16,7 +16,7 @@ Lightweight, customizable, unofficial Codex desktop client for Linux. Native Rus
 
 ## Run
 
-Download a successful Linux build from [Actions](https://github.com/kkdslou/CodeSpace/actions), extract ZIP and tar.gz, and run ./codespace. Install a compatible official [Codex CLI](https://github.com/openai/codex) separately in a user-owned directory or use an existing binary. Enter its path, connect, sign in through the browser, select a directory and start a new chat.
+Download a successful Linux build from [Actions](https://github.com/kkdslou/CodeSpace/actions), extract ZIP and tar.gz, and run ./codespace. The tarball requires an existing compatible official [Codex CLI](https://github.com/openai/codex). The AppImage includes a pinned official Codex engine; its executable is available through the default `codex` setting. Enter its path, connect, sign in through the browser, select a directory and start a new chat.
 
 No system upgrades or sudo are performed by CodeSpace. Runtime library and compositor compatibility, real sign-in, and live agent behavior still need testing on the target machine. API support depends on the installed CLI version. History shows the most recent 60 threads and up to 50 resumed turns when pagination is supported; older entries are not yet browsable. Only one active turn is supported by the UI. The command console does not support shell quoting or interactive stdin.
 
@@ -25,4 +25,16 @@ No system upgrades or sudo are performed by CodeSpace. Runtime library and compo
 cargo test
 cargo run
 
-MIT license. Not affiliated with OpenAI or GitHub. Account access and rate limits are enforced by the official engine. AppImage, fully interactive terminal, native folder picker, broader history pagination and compositor-specific blur remain planned.
+MIT license. Not affiliated with OpenAI or GitHub. Account access and rate limits are enforced by the official engine. Fully interactive terminal, native folder picker, broader history pagination and compositor-specific blur remain planned.
+
+## AppImage (Linux x86_64)
+
+Download the CodeSpace-AppImage-x86_64 artifact from a successful [Linux build](https://github.com/kkdslou/CodeSpace/actions). Extract the ZIP, then:
+
+```sh
+sha256sum -c CodeSpace-0.6.0-x86_64.AppImage.sha256
+chmod +x CodeSpace-0.6.0-x86_64.AppImage
+./CodeSpace-0.6.0-x86_64.AppImage
+```
+
+If FUSE is unavailable, use `./CodeSpace-0.6.0-x86_64.AppImage --appimage-extract-and-run`. No sudo or system upgrade is required by the application. The AppImage includes the unmodified official Codex 0.175.0 Linux package (Apache-2.0; upstream license and notice included). Select the default `codex` executable to use it, or enter an absolute path to your own compatible installation. Credentials stay with the official engine. GPU drivers, desktop integration, sign-in and real workspace operations still require target-system testing.

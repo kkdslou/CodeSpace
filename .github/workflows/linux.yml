@@ -12,13 +12,13 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-22.04
-    timeout-minutes: 35
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - name: Install build libraries on CI runner
         run: |
           sudo apt-get update
-          sudo apt-get install -y pkg-config libxkbcommon-dev libwayland-dev libx11-dev libxrandr-dev libxi-dev libxcursor-dev libudev-dev
+          sudo apt-get install -y pkg-config libxkbcommon-dev libwayland-dev libx11-dev libxrandr-dev libxi-dev libxcursor-dev libudev-dev curl file desktop-file-utils libfuse2
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo test
@@ -36,3 +36,13 @@ jobs:
           path: |
             CodeSpace-linux-x86_64.tar.gz
             CodeSpace-linux-x86_64.tar.gz.sha256
+      - name: Package and smoke-test AppImage
+        run: bash scripts/build-appimage.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CodeSpace-AppImage-x86_64
+          compression-level: 0
+          if-no-files-found: error
+          path: |
+            CodeSpace-0.6.0-x86_64.AppImage
+            CodeSpace-0.6.0-x86_64.AppImage.sha256

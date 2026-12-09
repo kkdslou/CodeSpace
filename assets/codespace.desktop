@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=CodeSpace
+Comment=Unofficial Codex desktop client
+Exec=codespace
+Icon=codespace
+Categories=Development;IDE;
+Terminal=false
+StartupNotify=true
