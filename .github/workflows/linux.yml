@@ -6,9 +6,13 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+concurrency:
+  group: linux-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   build:
     runs-on: ubuntu-22.04
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
       - name: Install build libraries on CI runner
@@ -16,6 +20,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y pkg-config libxkbcommon-dev libwayland-dev libx11-dev libxrandr-dev libxi-dev libxcursor-dev libudev-dev
       - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
       - run: cargo test
       - run: cargo build --release
       - name: Package portable binary
@@ -24,7 +29,10 @@ jobs:
           cp target/release/codespace dist/
           cp README.md LICENSE dist/
           tar -czf CodeSpace-linux-x86_64.tar.gz -C dist .
+          sha256sum CodeSpace-linux-x86_64.tar.gz > CodeSpace-linux-x86_64.tar.gz.sha256
       - uses: actions/upload-artifact@v4
         with:
           name: CodeSpace-linux-x86_64
-          path: CodeSpace-linux-x86_64.tar.gz
+          path: |
+            CodeSpace-linux-x86_64.tar.gz
+            CodeSpace-linux-x86_64.tar.gz.sha256

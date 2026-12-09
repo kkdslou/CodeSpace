@@ -1,24 +1,28 @@
-# CodeSpace
+# CodeSpace 0.6.0 — development preview
 
-A lightweight, customizable, unofficial Codex desktop client for Linux, written in Rust using Iced.
+Lightweight, customizable, unofficial Codex desktop client for Linux. Native Rust/Iced interface, no embedded browser engine.
 
-## 0.1.0 — Foundation
+## Features in this preview
 
-Early development. Native desktop interface, Carbon Glass-inspired panels, opacity slider, project directory selection, and a JSONL connection to a local Codex App Server. Conversations are kept in a single live thread while connected. This initial version is read-only and does not grant elevated permissions.
+- Local Codex App Server connection using JSONL with bounded queues, asynchronous subprocess I/O, request tracking and timeouts.
+- Managed ChatGPT browser sign-in, cancellation, sign-out and account refresh. Credentials are handled by the official Codex engine; CodeSpace does not copy tokens or passwords.
+- Recent local projects, new/resumed chats, recent thread history using the server's own storage.
+- Model and reasoning-effort discovery from the engine, account quota display when supported.
+- Read-only by default. Explicit workspace-write mode disables sandbox network access. Supported file-change approval previews require a one-time decision; command escalation, network grants and unknown requests are declined. Normal in-sandbox writes do not necessarily require approval.
+- Turn interruption, diff viewer, command output and a read-only noninteractive command console with a 15-second timeout. Not a full PTY terminal.
+- Carbon Glass window transparency, panel radius, accents and opaque low-power mode; compositor blur depends on the desktop and is not implemented by the app.
+- Preferences in XDG_CONFIG_HOME/codespace/settings.json (or ~/.config/codespace/settings.json); no duplicate local transcript database.
+- CI unit tests, release build, cache, SHA-256 archive checksum.
 
 ## Run
 
-Install a compatible official Codex CLI binary in a user-owned directory, or use an existing installation. See [Codex](https://github.com/openai/codex). Authenticate with the official `codex login` command. Launch CodeSpace, enter the executable path and a local project directory, then connect. CodeSpace does not collect or store login tokens itself.
+Download a successful Linux build from [Actions](https://github.com/kkdslou/CodeSpace/actions), extract ZIP and tar.gz, and run ./codespace. Install a compatible official [Codex CLI](https://github.com/openai/codex) separately in a user-owned directory or use an existing binary. Enter its path, connect, sign in through the browser, select a directory and start a new chat.
 
-Download a successful Linux build from the [Actions tab](https://github.com/kkdslou/CodeSpace/actions), extract the archive, and run `./codespace`. The build runner installs its own dependencies, not those on your PC. Compatibility with your local Linux graphics stack must still be tested.
+No system upgrades or sudo are performed by CodeSpace. Runtime library and compositor compatibility, real sign-in, and live agent behavior still need testing on the target machine. API support depends on the installed CLI version. History shows the most recent 60 threads and up to 50 resumed turns when pagination is supported; older entries are not yet browsable. Only one active turn is supported by the UI. The command console does not support shell quoting or interactive stdin.
 
-For developers: `cargo run`.
+## Development
 
-## Roadmap
+cargo test
+cargo run
 
-- Native folder picker, settings persistence, true compositor transparency and blur.
-- In-app sign-in, model and reasoning selection, multiple project threads and history.
-- Workspace edits with safe approval prompts, diffs and cancellation.
-- AppImage packaging and verified releases.
-
-Not affiliated with OpenAI or GitHub. Codex access is subject to the user's account and applicable limits. No system upgrade or sudo is performed by CodeSpace.
+MIT license. Not affiliated with OpenAI or GitHub. Account access and rate limits are enforced by the official engine. AppImage, fully interactive terminal, native folder picker, broader history pagination and compositor-specific blur remain planned.

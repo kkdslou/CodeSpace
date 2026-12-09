@@ -1,129 +1,91 @@
 use serde_json::{json, Value};
-use std::{
-    io::{BufRead, BufReader, Write}, path::PathBuf,
-    process::{Child, ChildStdin, ChildStdout, Command, Stdio},
-    sync::{mpsc, Arc, Mutex}, thread,
-};
+use std::{io::{BufRead, BufReader, Write}, process::{Command, Stdio}, sync::mpsc, thread, time::Duration};
 
-pub enum Event { Ready, Delta(String), Done(String), Error(String) }
+#[derive(Debug)]
+pub enum Event { Frame(Value), Closed(String) }
 
 pub struct Session {
-    prompts: mpsc::Sender<String>,
+    tx: mpsc::SyncSender<Value>,
     pub events: mpsc::Receiver<Event>,
-    child: Arc<Mutex<Option<Child>>>,
 }
 
 impl Session {
-    pub fn start(binary: String, project: PathBuf) -> Self {
-        let (prompts, requests) = mpsc::channel();
-        let (events, receiver) = mpsc::channel();
-        let child = Arc::new(Mutex::new(None));
-        let process = Arc::clone(&child);
+    pub fn start(binary: String) -> Self {
+        let (tx, rx) = mpsc::sync_channel::<Value>(128);
+        let (events, receiver) = mpsc::sync_channel(256);
         thread::spawn(move || {
-            if let Err(error) = run(binary, project, requests, &events, &process) {
-                let _ = events.send(Event::Error(error));
-            }
-            if let Ok(mut guard) = process.lock() {
-                if let Some(mut child) = guard.take() { let _ = child.kill(); let _ = child.wait(); }
-            }
-        });
-        Self { prompts, events: receiver, child }
-    }
-
-    pub fn send(&self, prompt: String) -> Result<(), mpsc::SendError<String>> {
-        self.prompts.send(prompt)
-    }
-}
-
-impl Drop for Session {
-    fn drop(&mut self) {
-        if let Ok(mut guard) = self.child.lock() {
-            if let Some(child) = guard.as_mut() { let _ = child.kill(); }
-        }
-    }
-}
-
-fn write(input: &mut ChildStdin, value: Value) -> Result<(), String> {
-    writeln!(input, "{value}").and_then(|_| input.flush()).map_err(|e| e.to_string())
-}
-
-fn read(output: &mut BufReader<ChildStdout>, input: &mut ChildStdin) -> Result<Value, String> {
-    loop {
-        let mut line = String::new();
-        if output.read_line(&mut line).map_err(|e| e.to_string())? == 0 {
-            return Err("Codex exited. Check the executable and login.".into());
-        }
-        let Ok(value) = serde_json::from_str::<Value>(&line) else { continue };
-        // Never grant permissions automatically. Unsupported server requests fail closed.
-        if value.get("method").is_some() && value.get("id").is_some() {
-            let id = value["id"].clone();
-            let method = value["method"].as_str().unwrap_or("");
-            let response = match method {
-                "item/commandExecution/requestApproval" | "item/fileChange/requestApproval" => json!({"id":id,"result":{"decision":"decline"}}),
-                _ => json!({"id":id,"error":{"code":-32601,"message":"Unsupported request in CodeSpace 0.1"}}),
+            let result = Command::new(binary).args(["app-server", "--listen", "stdio://"])
+                .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn();
+            let mut child = match result {
+                Ok(child) => child,
+                Err(e) => { let _ = events.send(Event::Closed(format!("Cannot launch Codex: {e}"))); return; }
             };
-            write(input, response)?;
-            continue;
-        }
-        return Ok(value);
-    }
-}
-
-fn call(input: &mut ChildStdin, output: &mut BufReader<ChildStdout>, id: u64, method: &str, params: Value) -> Result<Value, String> {
-    write(input, json!({"id":id,"method":method,"params":params}))?;
-    loop {
-        let message = read(output, input)?;
-        if message["id"].as_u64() == Some(id) {
-            if let Some(error) = message.get("error") {
-                return Err(format!("{method}: {}", error["message"].as_str().unwrap_or("RPC error")));
-            }
-            return message.get("result").cloned().ok_or_else(|| "Missing RPC result".into());
-        }
-    }
-}
-
-fn run(binary: String, project: PathBuf, requests: mpsc::Receiver<String>, events: &mpsc::Sender<Event>, process: &Mutex<Option<Child>>) -> Result<(), String> {
-    let mut guard = process.lock().map_err(|_| "Process lock failed")?;
-    let mut child = Command::new(binary).args(["app-server", "--listen", "stdio://"])
-        .current_dir(&project).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null())
-        .spawn().map_err(|e| format!("Cannot start Codex: {e}"))?;
-    let mut input = child.stdin.take().expect("piped stdin");
-    let mut output = BufReader::new(child.stdout.take().expect("piped stdout"));
-    *guard = Some(child);
-    drop(guard);
-    call(&mut input, &mut output, 1, "initialize", json!({"clientInfo":{"name":"codespace","title":"CodeSpace","version":"0.1.0"}}))?;
-    write(&mut input, json!({"method":"initialized"}))?;
-    let result = call(&mut input, &mut output, 2, "thread/start", json!({
-        "cwd":project, "sandbox":"read-only", "approvalPolicy":"never"
-    }))?;
-    let thread_id = result["thread"]["id"].as_str().ok_or("Missing thread id")?.to_owned();
-    if events.send(Event::Ready).is_err() { return Ok(()); }
-    let mut id = 3;
-    while let Ok(prompt) = requests.recv() {
-        let result = call(&mut input, &mut output, id, "turn/start", json!({
-            "threadId":thread_id,"input":[{"type":"text","text":prompt,"text_elements":[]}]
-        }))?;
-        id += 1;
-        let turn_id = result["turn"]["id"].as_str().ok_or("Missing turn id")?;
-        loop {
-            let value = read(&mut output, &mut input)?;
-            let params = &value["params"];
-            if params["threadId"].as_str() != Some(thread_id.as_str()) { continue; }
-            match value["method"].as_str() {
-                Some("item/agentMessage/delta") if params["turnId"].as_str() == Some(turn_id) => {
-                    if let Some(delta) = params["delta"].as_str() {
-                        if events.send(Event::Delta(delta.to_owned())).is_err() { return Ok(()); }
+            let mut input = child.stdin.take().expect("piped stdin");
+            let output = child.stdout.take().expect("piped stdout");
+            let reader_events = events.clone();
+            let reader = thread::spawn(move || {
+                let mut output = BufReader::new(output);
+                loop {
+                    let mut line = String::new();
+                    match output.read_line(&mut line) {
+                        Ok(0) | Err(_) => break,
+                        Ok(_) => {
+                            if let Ok(frame) = serde_json::from_str::<Value>(&line) {
+                                if reader_events.send(Event::Frame(frame)).is_err() { return; }
+                            }
+                        }
                     }
                 }
-                Some("turn/completed") if params["turn"]["id"].as_str() == Some(turn_id) => {
-                    let status = params["turn"]["status"].as_str().unwrap_or("unknown");
-                    let error = params["turn"]["error"]["message"].as_str().unwrap_or("");
-                    if events.send(Event::Done(format!("Turn: {status} {error}"))).is_err() { return Ok(()); }
-                    break;
+                let _ = reader_events.send(Event::Closed("Codex stream closed.".into()));
+            });
+            loop {
+                match rx.recv_timeout(Duration::from_millis(250)) {
+                    Ok(frame) => {
+                        if writeln!(input, "{frame}").and_then(|_| input.flush()).is_err() { break; }
+                    }
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                        if !matches!(child.try_wait(), Ok(None)) { break; }
+                    }
                 }
-                _ => {}
             }
-        }
+            let _ = child.kill();
+            let _ = child.wait();
+            drop(input);
+            let _ = reader.join();
+        });
+        Self { tx, events: receiver }
     }
-    Ok(())
+
+    pub fn send(&self, frame: Value) -> Result<(), String> {
+        self.tx.try_send(frame).map_err(|_| "Codex connection is busy or closed.".to_owned())
+    }
+}
+
+pub fn request(id: u64, method: &str, params: Value) -> Value {
+    json!({"id":id,"method":method,"params":params})
+}
+pub fn decision(id: Value, accept: bool) -> Value {
+    json!({"id":id,"result":{"decision":if accept {"accept"} else {"decline"}}})
+}
+pub fn deny_unknown(id: Value) -> Value {
+    json!({"id":id,"error":{"code":-32601,"message":"Unsupported server request"}})
+}
+pub fn valid_login_url(url: &str) -> bool {
+    ["https://auth.openai.com/", "https://chatgpt.com/"].iter().any(|prefix| url.starts_with(prefix))
+        && !url.chars().any(char::is_control)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test] fn exact_request_identity() {
+        assert_eq!(decision(json!("abc"),false),json!({"id":"abc","result":{"decision":"decline"}}));
+    }
+    #[test] fn login_origin_is_restricted() {
+        assert!(valid_login_url("https://auth.openai.com/authorize?x=1"));
+        assert!(!valid_login_url("https://auth.openai.com.evil.invalid/"));
+        assert!(!valid_login_url("https://chatgpt.com@evil.invalid/"));
+        assert!(!valid_login_url("file:///tmp/foo"));
+    }
 }
