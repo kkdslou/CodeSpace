@@ -156,7 +156,7 @@ impl Space {
             }
             Message::Disconnect=>{self.disconnect();self.status="Disconnected.".into();}
             Message::Refresh if self.ready && !self.busy=>{self.refresh();self.list();}
-            Message::Login if self.ready && !self.busy && self.login_id.is_none() && !self.pending.values().any(|(p,_)|*p==Pending::Login)=>{
+            Message::Login if self.ready && !self.busy && !self.command_busy && self.login_id.is_none() && !self.pending.values().any(|(p,_)|*p==Pending::Login)=>{
                 self.rpc(Pending::Login,"account/login/start",json!({"type":"chatgpt"}));
             }
             Message::OpenLogin=>{
@@ -170,7 +170,7 @@ impl Space {
             Message::CancelLogin=>{
                 if let Some(id)=self.login_id.clone() {self.rpc(Pending::CancelLogin,"account/login/cancel",json!({"loginId":id}));}
             }
-            Message::Logout if self.ready && !self.busy && !self.command_busy=>{
+            Message::Logout if self.ready && !self.busy && !self.command_busy && self.login_id.is_none() && !self.pending.values().any(|(p,_)|*p==Pending::Login)=>{
                 self.rpc(Pending::Logout,"account/logout",json!({}));
             }
             Message::UseProject if self.ready && !self.busy && !self.command_busy=>{
@@ -178,7 +178,7 @@ impl Space {
                     Ok(p) if p.is_dir()=>{
                         let path=p.to_string_lossy().into_owned();
                         if self.cwd.as_ref()!=Some(&path) {
-                            self.reset_chat();self.chats.clear();self.cwd=Some(path.clone());
+                            self.reset_chat();self.chats.clear();self.pending.retain(|_,(p,_)| *p!=Pending::List);self.cwd=Some(path.clone());
                             self.workspace_write=false;
                         }
                         self.project=path.clone();self.settings.remember(path);self.dirty=Some(Instant::now());self.list();
@@ -269,7 +269,7 @@ impl Space {
         if let Some(e)=v.get("error") {
             match pending {
                 Pending::Init=>self.disconnect(),
-                Pending::New|Pending::Resume|Pending::Turn=>{self.busy=false;self.turn=None;},
+                Pending::New|Pending::Resume|Pending::History|Pending::Turn=>{self.busy=false;self.turn=None;},
                 Pending::Command=>self.command_busy=false,
                 Pending::Limits=>self.limits="Not available for this account or engine.".into(),
                 _=>{}
@@ -293,7 +293,7 @@ impl Space {
                 else {self.status="No trusted browser URL returned.".into();}
             }
             Pending::CancelLogin=>{self.login_id=None;self.auth_url=None;}
-            Pending::Logout=>{self.reset_chat();self.chats.clear();self.auth_url=None;self.login_id=None;self.models.clear();self.model=None;self.effort=None;self.refresh();}
+            Pending::Logout=>{self.reset_chat();self.chats.clear();self.pending.retain(|_,(p,_)| *p!=Pending::List);self.auth_url=None;self.login_id=None;self.models.clear();self.model=None;self.effort=None;self.refresh();}
             Pending::Models=>{
                 self.models=r["data"].as_array().map(|a|a.iter().filter_map(|m|{
                     let id=m["model"].as_str().or_else(||m["id"].as_str())?;
@@ -303,7 +303,7 @@ impl Space {
                 }).collect()).unwrap_or_default();
                 let previous=self.model.as_ref().map(|m|m.id.clone());
                 self.model=self.models.iter().find(|m|Some(&m.id)==previous.as_ref()).cloned()
-                    .or_else(||self.models.iter().find(|m|r["data"].as_array().is_some_and(|a|a.iter().any(|v|v["model"].as_str()==Some(&m.id) && v["isDefault"].as_bool()==Some(true)))).cloned());
+                    .or_else(||self.models.iter().find(|m|r["data"].as_array().is_some_and(|a|a.iter().any(|v|v["model"].as_str()==Some(m.id.as_str()) && v["isDefault"].as_bool()==Some(true)))).cloned());
                 self.effort=self.model.as_ref().map(|m|m.default.clone()).filter(|s|!s.is_empty());
             }
             Pending::Limits=>self.show_limits(&r["rateLimits"]),
@@ -349,7 +349,7 @@ impl Space {
     fn server_request(&mut self,method:&str,id:Value,p:&Value) {
         match method {
             "item/commandExecution/requestApproval"|"item/fileChange/requestApproval"=>{
-                let same=p["threadId"].as_str()==self.thread.as_deref() && self.thread.is_some();
+                let same=p["threadId"].as_str()==self.thread.as_deref() && self.thread.is_some() && p["turnId"].as_str()==self.turn.as_deref() && self.turn.is_some();
                 let command=field(p,"command");
                 let proposed=self.proposed.get(field(p,"itemId")).map(String::as_str).unwrap_or("");
                 let preview=if method.contains("commandExecution") {command} else {proposed};
@@ -387,7 +387,7 @@ impl Space {
             "turn/diff/updated"=>{self.diff.clear();append(&mut self.diff,field(p,"diff"),MAX_LOG);}
             "item/started"=>{
                 let item=&p["item"];
-                self.streamed=false;
+                if field(item,"type")=="agentMessage" { self.streamed=false; }
                 if field(item,"type")=="fileChange" {
                     let changes=item["changes"].to_string();
                     if changes.len()<=12_000 && self.proposed.len()<64 {self.proposed.insert(field(item,"id").into(),changes);}
