@@ -108,7 +108,7 @@ struct Space {
     chats:Vec<Chat>, chat_cursor:Option<String>, chat_append:bool, thread:Option<String>, turn:Option<String>, busy:bool,
     approvals:VecDeque<Approval>, proposed:HashMap<String,String>,
     prompt:String, prompt_editor:text_editor::Content, sent_prompt:Option<String>, prompt_epoch:u64,prompt_loading:bool,prompt_notice:String, transcript:String, conversation:chat_ui::Conversation, follow_chat:bool, scroll_latest:bool, output:String, diff:String, streamed:bool,
-    workspace_write:bool, tab:Tab, command:String, command_busy:bool, dirty:Option<Instant>,
+    workspace_write:bool, workspace_network:bool, network_confirm:bool, tab:Tab, command:String, command_busy:bool, dirty:Option<Instant>,
     email:String, workspace_name:String, quota_windows:Vec<(String,f32,String)>, archived:Vec<Chat>, archive_cursor:Option<String>, archive_append:bool, archive_loaded:bool, rename_draft:String, plugins:Vec<chat_ui::Plugin>, plugin_confirm:Option<PluginAction>, plugin_search:String, mcp_servers:Vec<String>, integration_status:String,
     accent_draft:String, base_draft:String,
     ui_theme:Theme, color_target:bool, picker_hsv:[f32;3], window_width:f32, compact_drawer:bool, transcript_limit:usize,
@@ -128,7 +128,7 @@ impl Default for Space {
             status:"Start the local Codex engine.".into(), account:"Not connected".into(), auth_url:None, login_id:None, limits:"Unavailable".into(),
             models:vec![],model:None,effort:None,chats:vec![],chat_cursor:None,chat_append:false,thread:None,turn:None,busy:false,
             approvals:VecDeque::new(),proposed:HashMap::new(),prompt:String::new(),prompt_editor:text_editor::Content::new(),sent_prompt:None,prompt_epoch:0,prompt_loading:false,prompt_notice:String::new(),transcript:String::new(),conversation:chat_ui::Conversation::default(),follow_chat:true,scroll_latest:false,output:String::new(),diff:String::new(),streamed:false,
-            workspace_write:false,tab:Tab::Chat,command:String::new(),command_busy:false,dirty:None,
+            workspace_write:false,workspace_network:false,network_confirm:false,tab:Tab::Chat,command:String::new(),command_busy:false,dirty:None,
             email:String::new(),workspace_name:String::new(),quota_windows:vec![],archived:vec![],archive_cursor:None,archive_append:false,archive_loaded:false,rename_draft:String::new(),plugins:vec![],plugin_confirm:None,plugin_search:String::new(),mcp_servers:vec![],integration_status:"Not loaded".into(),
             accent_draft,base_draft,ui_theme,color_target:false,picker_hsv,window_width:1220.0,compact_drawer:false,transcript_limit:history_chunk,section:Section::Appearance,search:String::new(),photo_path:String::new(),photo_handle:None,photo_busy:false,photo_dirty:false,photo_changed:None,picker_busy:false,update_busy:false,update_status:"Checking is enabled by default.".into(),available_update:None,update_installed:false,update_installing:false,model_refresh_at:Instant::now(),model_pages:vec![],model_default:None,model_cursor:None,model_page_count:0 }
     }
@@ -138,7 +138,7 @@ enum Message {
     ScrollChat(f32), LatestChat, CopyBubble(String), Zoom(i32), PluginSearch(String), PluginChoose(PluginAction), PluginConfirm, PluginCancel,
     Context(ContextTarget), CloseContext, ContextRename, ContextDraft(String), ContextSave, ContextArchive, ContextDelete, ContextConfirm,
     Binary(String), Project(String), Connect, Disconnect, Tick, Refresh, Login, DeviceLogin, CheckLogin, OpenLogin, CancelLogin, Logout,
-    UseProject, Recent(String), NewChat, SelectChat(Chat), Model(Model), Effort(String), Write(bool),
+    UseProject, Recent(String), NewChat, SelectChat(Chat), Model(Model), Effort(String), Write(bool), Network(bool), NetworkConfirm, NetworkCancel,
     PromptEdit(text_editor::Action), PastePrompt, LoadPrompt, PromptClipboard(u64,Option<String>), PromptLoaded(u64,Result<Option<String>,String>), Send, Stop, Approve(Value,bool), Tab(Tab), Command(String), RunCommand,
     Opacity(f32), Radius(f32), Accent(String), LowPower(bool), Save,
     ButtonRadius(f32), InputRadius(f32), SidebarWidth(f32), UiScale(f32), ChatSize(f32), Spacing(f32), Borders(bool), SidebarVisible(bool), PhotoFit(String), FontFamily(String), ShowStatus(bool), AccentDraft(String), BaseDraft(String), ApplyAccent, ApplyBase,
@@ -234,15 +234,30 @@ impl Space {
         self.prompt_epoch=self.prompt_epoch.wrapping_add(1);self.prompt_loading=false;self.prompt_notice.clear();self.send_on_start=false;self.thread=None;self.turn=None;self.transcript_limit=self.settings.history_chunk;self.rename_draft.clear();self.transcript.clear();self.conversation.clear();self.follow_chat=true;self.scroll_latest=true;self.output.clear();self.diff.clear();
         self.approvals.clear();self.proposed.clear();self.streamed=false;self.busy=false;
     }
-    fn clear_account_context(&mut self){self.context=None;self.mutation_target=None;self.reset_chat();self.chats.clear();self.chat_cursor=None;self.chat_append=false;self.archived.clear();self.archive_cursor=None;self.archive_loaded=false;self.archive_append=false;self.plugins.clear();self.plugin_confirm=None;self.plugin_search.clear();self.mcp_servers.clear();self.integration_status="Not loaded".into();self.quota_windows.clear();self.limits="Unavailable".into();self.models.clear();self.model_pages.clear();self.model_default=None;self.model_cursor=None;self.model_page_count=0;self.model=None;self.effort=None;self.workspace_write=false;self.clear_prompt();self.command.clear();self.search.clear();self.cwd=None;self.roots.clear();self.project_id=None;self.project_name.clear();self.project_roots.clear();self.project_edit=None;self.folder_name.clear();self.project.clear();self.pending.retain(|_,(p,_)|!matches!(p,Pending::List|Pending::Archived|Pending::Plugins|Pending::Mcp|Pending::Models|Pending::Limits));}
+    fn clear_account_context(&mut self){self.context=None;self.mutation_target=None;self.reset_chat();self.chats.clear();self.chat_cursor=None;self.chat_append=false;self.archived.clear();self.archive_cursor=None;self.archive_loaded=false;self.archive_append=false;self.plugins.clear();self.plugin_confirm=None;self.plugin_search.clear();self.mcp_servers.clear();self.integration_status="Not loaded".into();self.quota_windows.clear();self.limits="Unavailable".into();self.models.clear();self.model_pages.clear();self.model_default=None;self.model_cursor=None;self.model_page_count=0;self.model=None;self.effort=None;self.workspace_write=false;self.workspace_network=false;self.network_confirm=false;self.clear_prompt();self.command.clear();self.search.clear();self.cwd=None;self.roots.clear();self.project_id=None;self.project_name.clear();self.project_roots.clear();self.project_edit=None;self.folder_name.clear();self.project.clear();self.pending.retain(|_,(p,_)|!matches!(p,Pending::List|Pending::Archived|Pending::Plugins|Pending::Mcp|Pending::Models|Pending::Limits));}
     fn disconnect(&mut self) {
         self.account_verified=false;self.clear_account_context();self.session=None;self.ready=false;self.pending.clear();self.finish_login();self.auth_notice.clear();
         self.busy=false;self.command_busy=false;self.turn=None;self.thread=None;self.approvals.clear();
         self.adding_account=false;self.account="Disconnected".into();self.email.clear();self.workspace_name.clear();self.quota_windows.clear();self.archived.clear();self.archive_cursor=None;self.archive_loaded=false;self.plugins.clear();self.plugin_confirm=None;self.plugin_search.clear();self.mcp_servers.clear();self.integration_status="Not loaded".into();self.limits="Unavailable".into();self.models.clear();self.model=None;self.effort=None;
     }
+    fn permission_controls(&self)->Element<'_,Message>{
+        let mut body=column![checkbox("Allow changes inside selected project",self.workspace_write).on_toggle(Message::Write)].spacing(5);
+        if self.workspace_write&&projects::write_safe(&self.roots){
+            let mut network=checkbox("Network access for next request",self.workspace_network);
+            if self.project_ready(){network=network.on_toggle(Message::Network);}
+            body=body.push(network);
+        }
+        if self.network_confirm{
+            let mut allow=self.btn("Allow network once");
+            if self.project_ready(){allow=allow.on_press(Message::NetworkConfirm);}
+            body=body.push(text("Commands in this request may connect to internet services and transmit accessible data. Use only trusted projects and sources. Filesystem restrictions stay active.").size(12))
+                .push(row![allow,self.btn("Cancel").style(self.button_style(1)).on_press(Message::NetworkCancel)].spacing(6).wrap());
+        }
+        body.into()
+    }
     fn sandbox(&self)->Value {
         if self.workspace_write && projects::write_safe(&self.roots) {
-            json!({"type":"workspaceWrite","writableRoots":self.roots,"networkAccess":false,"excludeTmpdirEnvVar":true,"excludeSlashTmp":true})
+            json!({"type":"workspaceWrite","writableRoots":self.roots,"networkAccess":self.workspace_network,"excludeTmpdirEnvVar":true,"excludeSlashTmp":true})
         } else {json!({"type":"readOnly"})}
     }
     fn chat_mutation_pending(&self)->bool{self.pending.values().any(|(p,_)|matches!(p,Pending::ArchiveChat|Pending::RestoreChat|Pending::RenameChat|Pending::DeleteChat|Pending::Logout|Pending::PluginChange))}
@@ -261,7 +276,7 @@ impl Space {
     fn open_project(&mut self,id:&str)->Result<(),String>{
         let p=self.settings.projects[self.settings.active_profile].iter().find(|p|p.id==id&&!p.archived).cloned().ok_or("Project not found or archived.")?;
         let roots=projects::validate_roots(&p.roots)?;
-        self.reset_chat();self.workspace_write=false;self.cwd=roots.first().cloned();self.roots=roots;
+        self.reset_chat();self.workspace_write=false;self.workspace_network=false;self.network_confirm=false;self.cwd=roots.first().cloned();self.roots=roots;
         self.project_id=Some(p.id);self.project.clear();self.tab=Tab::Chat;self.compact_drawer=false;self.status=format!("Opened {}.",p.name);
         Ok(())
     }
@@ -271,14 +286,14 @@ impl Space {
         self.reset_chat();self.cwd=Some(cwd);self.tab=Tab::Chat;self.compact_drawer=false;
         let mut params=json!({"cwd":self.cwd,"sandbox":"read-only","approvalPolicy":"never"});
         if let Some(model)=&self.model{params["model"]=json!(model.id);}
-        if self.roots.is_empty(){self.workspace_write=false;params["developerInstructions"]=json!("General conversation. Answer directly; do not inspect or modify files or run commands unless specifically needed and authorized.");}
+        if self.roots.is_empty(){self.workspace_write=false;self.workspace_network=false;self.network_confirm=false;params["developerInstructions"]=json!("General conversation. Answer directly; do not inspect or modify files or run commands unless specifically needed and authorized.");}
         else{params["developerInstructions"]=json!(format!("User selected these project directories: {}. The first is the working directory. Respect sandbox and approval rules.",self.roots.join(", ")));}
         self.busy=self.rpc(Pending::New,"thread/start",params);self.send_on_start=send&&self.busy;
         if self.busy{self.status="Creating conversation…".into();}
     }
     fn send_prompt(&mut self){
         if !self.project_ready()||self.thread.is_none()||self.prompt.trim().is_empty(){return;}
-        if self.workspace_write&&!projects::write_safe(&self.roots){self.workspace_write=false;self.status="Workspace path changed or is too broad. Write access disabled.".into();return;}
+        if self.workspace_write&&!projects::write_safe(&self.roots){self.workspace_write=false;self.workspace_network=false;self.network_confirm=false;self.status="Workspace path changed or is too broad. Write access disabled.".into();return;}
         if !prompt_fits(&self.prompt){self.status="Message exceeds 512 KiB.".into();return;}
         let prompt=self.prompt.clone();
         let mut params=json!({"threadId":self.thread,"cwd":self.cwd,"input":[{"type":"text","text":prompt}],
@@ -286,6 +301,7 @@ impl Space {
         if let Some(model)=&self.model{params["model"]=json!(model.id);}
         if let Some(effort)=&self.effort{if !effort.is_empty(){params["effort"]=json!(effort);}}
         if self.rpc(Pending::Turn,"turn/start",params){
+            self.workspace_network=false;self.network_confirm=false;
             append(&mut self.transcript,&format!("\nYou\n{prompt}\n\nCodex\n"),MAX_TEXT);
             self.conversation.put(format!("pending-{}",uuid::Uuid::new_v4()),true,prompt.clone());self.follow_chat=true;self.scroll_latest=true;
             self.clear_prompt();self.sent_prompt=Some(prompt);self.busy=true;self.streamed=false;self.status="Working…".into();self.diff.clear();self.output.clear();
@@ -325,7 +341,7 @@ impl Space {
                         ContextTarget::Chat(id)=>self.chat_mutate(if archived{Pending::RestoreChat}else{Pending::ArchiveChat},id,None),
                         ContextTarget::Project(id)=>{
                             if let Some(p)=self.settings.projects[self.settings.active_profile].iter_mut().find(|p|p.id==id){p.archived=!archived;}
-                            if !archived&&self.project_id.as_deref()==Some(id.as_str()){self.reset_chat();self.cwd=None;self.roots.clear();self.project_id=None;self.workspace_write=false;}
+                            if !archived&&self.project_id.as_deref()==Some(id.as_str()){self.reset_chat();self.cwd=None;self.roots.clear();self.project_id=None;self.workspace_write=false;self.workspace_network=false;self.network_confirm=false;}
                             if self.project_edit.as_deref()==Some(id.as_str()){self.project_edit=None;self.project_name.clear();self.project_roots.clear();}
                             self.context=None;self.save();self.status=if archived{"Project restored.".into()}else{"Project archived. Files and chats unchanged.".into()};
                         }
@@ -527,7 +543,7 @@ impl Space {
                 self.rpc(Pending::Logout,"account/logout",json!({}));
             }
             Message::GeneralChat if self.project_switch_allowed()=>{
-                self.reset_chat();self.cwd=None;self.roots.clear();self.project_id=None;self.workspace_write=false;self.tab=Tab::Chat;self.compact_drawer=false;self.status="General conversation.".into();
+                self.reset_chat();self.cwd=None;self.roots.clear();self.project_id=None;self.workspace_write=false;self.workspace_network=false;self.network_confirm=false;self.tab=Tab::Chat;self.compact_drawer=false;self.status="General conversation.".into();
             }
             Message::NewProject if self.project_switch_allowed()=>{self.project_name.clear();self.project_roots.clear();self.project_edit=None;self.project.clear();self.folder_name.clear();self.tab=Tab::Projects;self.compact_drawer=false;}
             Message::ProjectName(v)=>self.project_name=v.chars().take(80).collect(),
@@ -559,22 +575,29 @@ impl Space {
             }
             Message::RemoveProject(id) if self.project_switch_allowed()=>{
                 self.settings.projects[self.settings.active_profile].retain(|p|p.id!=id);
-                if self.project_id.as_deref()==Some(id.as_str()){self.reset_chat();self.cwd=None;self.roots.clear();self.project_id=None;self.workspace_write=false;}
+                if self.project_id.as_deref()==Some(id.as_str()){self.reset_chat();self.cwd=None;self.roots.clear();self.project_id=None;self.workspace_write=false;self.workspace_network=false;self.network_confirm=false;}
                 if self.project_edit.as_deref()==Some(id.as_str()){self.project_edit=None;self.project_roots.clear();self.project_name.clear();}
                 self.save();self.status="Project removed from list. Files and chats were not deleted.".into();
             }
             Message::UseProject if self.project_switch_allowed()=>{self.tab=Tab::Projects;return Task::done(Message::AddRoot);}
             Message::NewChat if self.project_switch_allowed()=>{
-                self.reset_chat();self.workspace_write=false;self.tab=Tab::Chat;self.compact_drawer=false;self.status="New conversation. Type a message.".into();
+                self.reset_chat();self.workspace_write=false;self.workspace_network=false;self.network_confirm=false;self.tab=Tab::Chat;self.compact_drawer=false;self.status="New conversation. Type a message.".into();
             }
             Message::SelectChat(chat) if self.can_open_chat()&&self.chats.iter().any(|c|c.id==chat.id)=>{
                 let Some(path)=chat.cwd.as_ref().and_then(|p|std::fs::canonicalize(p).ok()).filter(|p|p.is_dir())else{self.status="The original project folder is unavailable; cannot resume this local chat.".into();return Task::none();};
-                self.compact_drawer=false;self.tab=Tab::Chat;self.reset_chat();self.workspace_write=false;let path=path.to_string_lossy().into_owned();self.project.clear();self.cwd=Some(path.clone());self.project_id=None;self.roots.clear();if !projects::is_chat_home(&path,self.settings.active_profile){if let Some(p)=self.settings.projects[self.settings.active_profile].iter().find(|p|p.roots.first()==Some(&path)){self.project_id=Some(p.id.clone());self.roots=projects::validate_roots(&p.roots).unwrap_or_else(|_|vec![path.clone()]);}else{self.roots=vec![path];}}
+                self.compact_drawer=false;self.tab=Tab::Chat;self.reset_chat();self.workspace_write=false;self.workspace_network=false;self.network_confirm=false;let path=path.to_string_lossy().into_owned();self.project.clear();self.cwd=Some(path.clone());self.project_id=None;self.roots.clear();if !projects::is_chat_home(&path,self.settings.active_profile){if let Some(p)=self.settings.projects[self.settings.active_profile].iter().find(|p|p.roots.first()==Some(&path)){self.project_id=Some(p.id.clone());self.roots=projects::validate_roots(&p.roots).unwrap_or_else(|_|vec![path.clone()]);}else{self.roots=vec![path];}}
                 self.busy=self.rpc(Pending::Resume,"thread/resume",json!({"threadId":chat.id,"cwd":self.cwd,"sandbox":"read-only","approvalPolicy":"never"}));
             }
             Message::Model(v) if !self.busy=>{self.effort=Some(v.default.clone()).filter(|s|!s.is_empty());self.settings.model_id=Some(v.id.clone());self.settings.effort=self.effort.clone();self.model=Some(v);self.save();}
             Message::Effort(v) if !self.busy=>{self.effort=Some(v);self.settings.effort=self.effort.clone();self.save();},
-            Message::Write(v) if self.project_ready()=>{self.workspace_write=v&&projects::write_safe(&self.roots);if v&&!self.workspace_write{self.status="Write access requires a scoped project folder, not a whole disk or system directory.".into();}},
+            Message::Write(v) if self.project_ready()=>{self.workspace_write=v&&projects::write_safe(&self.roots);if !self.workspace_write{self.workspace_network=false;self.network_confirm=false;}if v&&!self.workspace_write{self.status="Write access requires a scoped project folder, not a whole disk or system directory.".into();}},
+            Message::Network(v) if self.project_ready()=>{
+                if !v{self.workspace_network=false;self.network_confirm=false;}
+                else if self.workspace_write&&projects::write_safe(&self.roots){self.network_confirm=true;}
+                else{self.status="Enable scoped project write access before enabling network access.".into();}
+            }
+            Message::NetworkConfirm if self.project_ready()&&self.network_confirm&&self.workspace_write&&projects::write_safe(&self.roots)=>{self.workspace_network=true;self.network_confirm=false;self.status="Network enabled for the next project request only.".into();}
+            Message::NetworkCancel=>{self.network_confirm=false;self.workspace_network=false;},
             Message::PromptEdit(action)=>self.edit_prompt(action),
             Message::PastePrompt if self.can_edit_prompt()=>{
                 self.prompt_loading=true;let epoch=self.prompt_epoch;self.prompt_notice="Reading clipboard…".into();
@@ -718,7 +741,7 @@ impl Space {
                 }
                 self.account=format!("{} · {}",field(a,"type"),field(a,"planType"));
                 let Some(identity)=identity else{
-                    self.account_verified=false;self.workspace_write=false;self.finish_login();
+                    self.account_verified=false;self.workspace_write=false;self.workspace_network=false;self.network_confirm=false;self.finish_login();
                     self.auth_notice=if field(a,"type")=="chatgpt"{"Codex reports a signed-in account but has not returned a verifiable identity. Retry account check; saved chats remain locked.".into()}else{"This is not a supported ChatGPT account session. Use official ChatGPT sign-in.".into()};
                     self.status=self.auth_notice.clone();return;
                 };
@@ -891,7 +914,7 @@ impl Space {
                 self.refresh();return;
             }
             "account/updated"=>{
-                if field(p,"reason")!="workspaceRoutingReady"{self.account_verified=false;self.workspace_write=false;self.quota_windows.clear();self.limits="Checking account…".into();}
+                if field(p,"reason")!="workspaceRoutingReady"{self.account_verified=false;self.workspace_write=false;self.workspace_network=false;self.network_confirm=false;self.quota_windows.clear();self.limits="Checking account…".into();}
                 self.pending.retain(|_,(p,_)|*p!=Pending::Account);self.refresh();return;
             }
             "account/rateLimits/updated"=>{if self.account_verified{self.show_limits(&p["rateLimits"]);}return;}
@@ -1222,8 +1245,8 @@ impl Space {
                 text(self.cwd.as_deref().unwrap_or("No project selected")).size(14),
                 text("Current chat name").size(14),row![self.input("New name",&self.rename_draft).on_input(Message::RenameDraft).width(Length::Fill),self.btn("Rename").on_press(Message::RenameCurrent)].spacing(8),
                 row![self.btn("Manage projects").on_press(Message::Tab(Tab::Projects)),self.btn("Open folder").style(self.button_style(1)).on_press(Message::OpenFolder)].spacing(8),
-                checkbox("Allow changes inside selected project (network off)",self.workspace_write).on_toggle(Message::Write),
-                text("Read-only by default. Workspace write access must be enabled for each session. Unsupported escalation requests are declined.").size(13)].spacing(14).into(),
+                self.permission_controls(),
+                text("Read-only by default. Project writes require explicit permission. Network access can be enabled for one request. System access remains restricted.").size(13)].spacing(14).into(),
             Section::Updates=>{
                 let mut check=self.btn("Check for updates");if !self.update_busy&&!self.update_installed{check=check.on_press(Message::CheckUpdates);}let mut install=self.btn("Download & install");if self.available_update.is_some()&&self.can_install(){install=install.on_press(Message::InstallUpdate);}let restart=if self.update_installed{self.btn("Restart now").on_press(Message::RestartUpdated)}else{self.btn("Restart now")};
                 column![text("Updates").size(26),text(concat!("CodeSpace ",env!("CARGO_PKG_VERSION"))).size(19),text(if self.settings.preview_updates{"Preview channel"}else{"Stable channel"}).size(13),checkbox("Check automatically at launch and every hour",self.settings.auto_check_updates).on_toggle(Message::AutoCheckUpdates),checkbox("Install updates automatically when idle",self.settings.auto_install_updates).on_toggle(Message::AutoInstallUpdates),checkbox("Include preview releases",self.settings.preview_updates).on_toggle(Message::PreviewUpdates),
@@ -1340,7 +1363,7 @@ impl Space {
                     composer,
                     row![paste,load,iced::widget::Space::with_width(Length::Fill),text(format!("{:.1} / 512 KiB",self.prompt.len() as f32/1024.0)).size(11),send,stop].spacing(6).wrap(),
                     text(notice).size(11),
-                    if self.roots.is_empty(){column![]}else{column![checkbox("Allow workspace changes (network off)",self.workspace_write).on_toggle(Message::Write)]}
+                    if self.roots.is_empty(){column![]}else{column![self.permission_controls()]}
                 ].spacing(10),Length::Fill));}
             }
             Tab::Projects=>center=center.push(self.projects_view()),
@@ -1415,6 +1438,15 @@ mod tests {
         let turn=rx.try_recv().unwrap();assert_eq!(turn["method"],"turn/start");assert_eq!(turn["params"]["input"][0]["text"],actual);
         s.frame(json!({"id":turn["id"],"error":{"code":-32602,"message":"test rejection"}}));
         assert_eq!(s.prompt,actual);assert!(s.prompt_notice.contains("test rejection"));
+    }
+    #[test] fn project_network_requires_explicit_confirmation(){
+        let mut s=Space::default();s.settings=Settings::default();s.ready=true;s.account_verified=true;
+        let d=tempfile::tempdir().unwrap();let root=d.path().canonicalize().unwrap().to_string_lossy().into_owned();s.roots=vec![root.clone()];s.cwd=Some(root);
+        let _=s.update(Message::Network(true));assert!(!s.workspace_network);
+        let _=s.update(Message::Write(true));assert!(s.workspace_write);assert_eq!(s.sandbox()["networkAccess"],false);
+        let _=s.update(Message::Network(true));assert!(s.network_confirm);assert!(!s.workspace_network);
+        let _=s.update(Message::NetworkConfirm);assert_eq!(s.sandbox()["networkAccess"],true);
+        let _=s.update(Message::Write(false));assert!(!s.workspace_network);assert_eq!(s.sandbox()["type"],"readOnly");
     }
     #[test] fn default_is_read_only(){let s=Space::default();assert_eq!(s.sandbox()["type"],"readOnly");}
     #[test] fn history_formats_messages(){let t=json!({"turns":[{"items":[{"type":"userMessage","content":[{"type":"text","text":"Hello"}]},{"type":"agentMessage","text":"World"}]}]});let h=history(&t);assert!(h.contains("Hello")&&h.contains("World"));}
