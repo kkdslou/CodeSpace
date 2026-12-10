@@ -1,4 +1,4 @@
-# CodeSpace 0.10.0 — development preview
+# CodeSpace 0.11.0 — development preview
 
 Lightweight, customizable, unofficial Codex desktop client for Linux. Native Rust/Iced interface, no embedded browser engine.
 
@@ -32,12 +32,12 @@ MIT license. Not affiliated with OpenAI or GitHub. Account access and rate limit
 Download the CodeSpace-AppImage-x86_64 artifact from a successful [Linux build](https://github.com/kkdslou/CodeSpace/actions). Extract the ZIP, then:
 
 ```sh
-sha256sum -c CodeSpace-0.10.0-x86_64.AppImage.sha256
-chmod +x CodeSpace-0.10.0-x86_64.AppImage
-./CodeSpace-0.10.0-x86_64.AppImage
+sha256sum -c CodeSpace-0.11.0-x86_64.AppImage.sha256
+chmod +x CodeSpace-0.11.0-x86_64.AppImage
+./CodeSpace-0.11.0-x86_64.AppImage
 ```
 
-If FUSE is unavailable, use `./CodeSpace-0.10.0-x86_64.AppImage --appimage-extract-and-run`. No sudo or system upgrade is required by the application. The AppImage includes the unmodified official Codex 0.175.0 Linux package (Apache-2.0; upstream license and notice included). Select the default `codex` executable to use it, or enter an absolute path to your own compatible installation. Credentials stay with the official engine. GPU drivers, desktop integration, sign-in and real workspace operations still require target-system testing.
+If FUSE is unavailable, use `./CodeSpace-0.11.0-x86_64.AppImage --appimage-extract-and-run`. No sudo or system upgrade is required by the application. The AppImage includes the unmodified official Codex 0.175.0 Linux package (Apache-2.0; upstream license and notice included). Select the default `codex` executable to use it, or enter an absolute path to your own compatible installation. Credentials stay with the official engine. GPU drivers, desktop integration, sign-in and real workspace operations still require target-system testing.
 
 ## Appearance and updates
 
@@ -54,3 +54,7 @@ White, Gray and Black presets; visual swatches, HSV sliders, preview and HEX ent
 ## Settings center
 
 Thirteen grouped pages: account/login, usage, models, general, appearance, workspace, performance, archived chats, local data/privacy, installed plugins, MCP inventory, updates and diagnostics. Account and quota information are server-provided. Archive/restore and rename use official Codex RPCs. Integration pages are read-only inventories. Clearing recents does not remove project files. Official account controls, billing, voice and cloud computer are not implemented in this unofficial client. Local settings are independent of the AppImage.
+
+## Customization and hardening
+
+Layout presets, panel colors, border thickness, control padding, wallpaper saturation and optional chat controls. Recent-project storage can be disabled. Local settings and wallpapers use bounded reads, private atomic writes and regular-file validation. Engine frames have size limits; login links use parsed HTTPS origins; update checks restrict protocols. These changes are not a complete security audit; upstream sandbox, dependencies and live UI behavior require further testing.

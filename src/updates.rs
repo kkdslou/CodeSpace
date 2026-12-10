@@ -5,7 +5,7 @@ fn version(s:&str)->Option<[u64;3]>{
     v.try_into().ok()
 }
 pub fn check()->Result<String,String>{
-    let out=std::process::Command::new("curl").args(["--fail","--silent","--show-error","--location","--max-time","12","--max-filesize","2000000","https://api.github.com/repos/kkdslou/CodeSpace/releases?per_page=20"]).output().map_err(|e|e.to_string())?;
+    let out=std::process::Command::new("curl").args(["--disable","--fail","--silent","--show-error","--proto","=https","--proto-redir","=https","--max-time","12","--max-filesize","2000000","https://api.github.com/repos/kkdslou/CodeSpace/releases?per_page=20"]).output().map_err(|e|e.to_string())?;
     if !out.status.success(){return Err("Could not reach GitHub releases.".into());}
     let data:Value=serde_json::from_slice(&out.stdout).map_err(|e|e.to_string())?;
     let current=version(env!("CARGO_PKG_VERSION")).ok_or("Invalid local version")?;

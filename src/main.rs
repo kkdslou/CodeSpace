@@ -1,5 +1,6 @@
 mod codex;
 mod settings;
+mod storage;
 mod appearance;
 mod updates;
 
@@ -116,6 +117,7 @@ enum Message {
     Opacity(f32), Radius(f32), Accent(String), LowPower(bool), Save,
     ButtonRadius(f32), InputRadius(f32), SidebarWidth(f32), UiScale(f32), ChatSize(f32), Spacing(f32), Borders(bool), SidebarVisible(bool), PhotoFit(String), FontFamily(String), ShowStatus(bool), AccentDraft(String), BaseDraft(String), ApplyAccent, ApplyBase,
     RestoreProject(bool), ShowEmail(bool), HistoryChunk(String), IdlePoll(String), LoadArchive(bool), ArchiveCurrent, RestoreChat(String), RenameDraft(String), RenameCurrent, RefreshPlugins, RefreshMcp, OpenConfig, ClearRecent, CopyDiagnostics,
+    PanelColor(String), ButtonPadding(f32), BorderWidth(f32), PhotoSaturation(f32), RememberProjects(bool), ShowCopy(bool), ShowModelPicker(bool), ShowConsole(bool), Preset(String),
     Resize(f32), ToggleSidebar, ColorTarget(bool), ColorChannel(usize,f32), MoreHistory,
     Startup, Section(Section), Search(String), Background(String), PhotoPath(String), Pick(bool), Picked(bool,Result<Option<String>,String>), ImportPhoto, Imported(Result<(),String>), PhotoRendered(Result<image::Handle,String>), Blur(f32), Dim(f32), RemovePhoto, AutoConnect(bool), ResetAppearance, CopyChat, OpenFolder, CheckUpdates, UpdateResult(Result<String,String>), OpenReleases,
 }
@@ -155,7 +157,7 @@ impl Space {
     }
     fn list(&mut self) {
         if let Some(cwd)=self.cwd.clone() {
-            self.rpc(Pending::List,"thread/list",json!({"limit":60,"cwd":cwd,"sourceKinds":["cli","vscode","appServer"]}));
+            self.rpc(Pending::List,"thread/list",json!({"limit":60,"cwd":cwd,"currentAccountOnly":true,"sourceKinds":["cli","vscode","appServer"]}));
         }
     }
     fn reset_chat(&mut self) {
@@ -163,7 +165,7 @@ impl Space {
         self.approvals.clear();self.proposed.clear();self.streamed=false;self.busy=false;
     }
     fn disconnect(&mut self) {
-        self.session=None;self.ready=false;self.pending.clear();self.auth_url=None;self.login_id=None;
+        self.workspace_write=false;self.reset_chat();self.chats.clear();self.session=None;self.ready=false;self.pending.clear();self.auth_url=None;self.login_id=None;
         self.busy=false;self.command_busy=false;self.turn=None;self.thread=None;self.approvals.clear();
         self.account="Disconnected".into();self.email.clear();self.workspace_name.clear();self.quota_windows.clear();self.archived.clear();self.archive_cursor=None;self.archive_loaded=false;self.plugins.clear();self.mcp_servers.clear();self.integration_status="Not loaded".into();self.limits="Unavailable".into();self.models.clear();self.model=None;self.effort=None;
     }
@@ -181,11 +183,24 @@ impl Space {
     fn render_photo(&mut self)->Task<Message>{
         self.photo_dirty=false;self.photo_changed=None;
         if self.photo_busy || !self.settings.photo || self.settings.low_power {return Task::none();}
-        self.photo_busy=true;let blur=self.settings.blur;let dim=self.settings.dim;
-        Task::perform(async move {tokio::task::spawn_blocking(move||appearance::render(blur,dim)).await.map_err(|e|e.to_string()).and_then(|r|r)},Message::PhotoRendered)
+        self.photo_busy=true;let blur=self.settings.blur;let dim=self.settings.dim;let saturation=self.settings.photo_saturation;
+        Task::perform(async move {tokio::task::spawn_blocking(move||appearance::render(blur,dim,saturation)).await.map_err(|e|e.to_string()).and_then(|r|r)},Message::PhotoRendered)
     }
     fn update(&mut self,message:Message)->Task<Message> {
         match message {
+            Message::PanelColor(v)=>{self.settings.panel_color=v;self.dirty=Some(Instant::now());}
+            Message::ButtonPadding(v)=>{self.settings.button_padding=v;self.dirty=Some(Instant::now());}
+            Message::BorderWidth(v)=>{self.settings.border_width=v;self.dirty=Some(Instant::now());}
+            Message::PhotoSaturation(v)=>{self.settings.photo_saturation=v;self.dirty=Some(Instant::now());self.photo_dirty=true;self.photo_changed=Some(Instant::now());}
+            Message::RememberProjects(v)=>{self.settings.remember_projects=v;if !v{self.settings.recent.clear();}self.save();}
+            Message::ShowCopy(v)=>{self.settings.show_copy=v;self.save();}
+            Message::ShowModelPicker(v)=>{self.settings.show_model_picker=v;self.save();}
+            Message::ShowConsole(v)=>{self.settings.show_console=v;if !v&&self.tab==Tab::Terminal{self.tab=Tab::Chat;}self.save();}
+            Message::Preset(v)=>{match v.as_str(){
+                "Compact"=>{self.settings.spacing=6.0;self.settings.button_padding=6.0;self.settings.sidebar_width=210.0;self.settings.chat_size=13.0;self.settings.radius=8.0;self.settings.button_radius=8.0;self.settings.input_radius=8.0;}
+                "Spacious"=>{self.settings.spacing=20.0;self.settings.button_padding=14.0;self.settings.sidebar_width=290.0;self.settings.chat_size=17.0;self.settings.radius=20.0;self.settings.button_radius=18.0;self.settings.input_radius=18.0;}
+                _=>{self.settings.spacing=12.0;self.settings.button_padding=9.0;self.settings.sidebar_width=248.0;self.settings.chat_size=15.0;self.settings.radius=14.0;self.settings.button_radius=12.0;self.settings.input_radius=12.0;}
+            }self.dirty=Some(Instant::now());}
             Message::Resize(width)=>{let was=self.compact();self.window_width=width;if was!=self.compact(){self.compact_drawer=false;}}
             Message::ToggleSidebar=>{if self.compact(){self.compact_drawer=!self.compact_drawer;}else{self.settings.sidebar_visible=!self.settings.sidebar_visible;self.dirty=Some(Instant::now());}}
             Message::ColorTarget(v)=>{self.color_target=v;self.picker_hsv=appearance::hsv(if v{appearance::base(&self.settings.background)}else{appearance::accent(&self.settings.accent)});}
@@ -252,7 +267,7 @@ impl Space {
             Message::Dim(v)=>{self.settings.dim=v;self.dirty=Some(Instant::now());self.photo_dirty=true;self.photo_changed=Some(Instant::now());}
             Message::RemovePhoto if !self.photo_busy=>{match appearance::remove(){Ok(())=>{self.settings.photo=false;self.photo_handle=None;self.save();},Err(e)=>self.status=e}}
             Message::AutoConnect(v)=>{self.settings.auto_connect=v;self.save();}
-            Message::ResetAppearance if !self.photo_busy=>{if let Err(e)=appearance::remove(){self.status=e;return Task::none();}self.settings.background="White".into();self.settings.accent="Red".into();self.settings.opacity=0.96;self.settings.radius=14.0;self.settings.button_radius=12.0;self.settings.input_radius=12.0;self.settings.sidebar_width=248.0;self.settings.ui_scale=1.0;self.settings.chat_size=15.0;self.settings.spacing=12.0;self.settings.borders=true;self.settings.sidebar_visible=true;self.settings.photo_fit="Cover".into();self.settings.font_family="System".into();self.settings.show_status=false;self.accent_draft="#CC2335".into();self.base_draft="#F8F9FB".into();self.settings.blur=0.0;self.settings.dim=0.0;self.settings.low_power=false;self.settings.photo=false;self.photo_handle=None;self.sync_color();self.save();}
+            Message::ResetAppearance if !self.photo_busy=>{if let Err(e)=appearance::remove(){self.status=e;return Task::none();}self.settings.background="White".into();self.settings.accent="Red".into();self.settings.opacity=0.96;self.settings.radius=14.0;self.settings.button_radius=12.0;self.settings.input_radius=12.0;self.settings.sidebar_width=248.0;self.settings.ui_scale=1.0;self.settings.chat_size=15.0;self.settings.spacing=12.0;self.settings.borders=true;self.settings.sidebar_visible=true;self.settings.photo_fit="Cover".into();self.settings.font_family="System".into();self.settings.show_status=false;self.settings.panel_color="Auto".into();self.settings.button_padding=9.0;self.settings.border_width=1.0;self.settings.photo_saturation=1.0;self.settings.show_copy=true;self.settings.show_model_picker=true;self.settings.show_console=true;self.accent_draft="#CC2335".into();self.base_draft="#F8F9FB".into();self.settings.blur=0.0;self.settings.dim=0.0;self.settings.low_power=false;self.settings.photo=false;self.photo_handle=None;self.sync_color();self.save();}
             Message::CopyChat=>return iced::clipboard::write(self.transcript.clone()),
             Message::OpenFolder=>{if let Some(p)=&self.cwd{open_external(p,&mut self.status);}}
             Message::CheckUpdates if !self.update_busy=>{self.update_busy=true;self.update_status="Checking…".into();return Task::perform(async{tokio::task::spawn_blocking(updates::check).await.map_err(|e|e.to_string()).and_then(|r|r)},Message::UpdateResult);}
@@ -264,7 +279,7 @@ impl Space {
             Message::Connect if self.session.is_none()=>{
                 self.session=Some(codex::Session::start(self.settings.binary.clone()));
                 self.status="Connecting…".into();
-                self.rpc(Pending::Init,"initialize",json!({"clientInfo":{"name":"codespace","title":"CodeSpace","version":"0.10.0"}}));
+                self.rpc(Pending::Init,"initialize",json!({"clientInfo":{"name":"codespace","title":"CodeSpace","version":"0.11.0"}}));
             }
             Message::Disconnect=>{self.disconnect();self.status="Disconnected.".into();}
             Message::Refresh if self.ready && !self.busy=>{self.refresh();self.list();}
@@ -311,7 +326,7 @@ impl Space {
             Message::Model(v) if !self.busy=>{self.effort=Some(v.default.clone()).filter(|s|!s.is_empty());self.settings.model_id=Some(v.id.clone());self.settings.effort=self.effort.clone();self.model=Some(v);self.save();}
             Message::Effort(v) if !self.busy=>{self.effort=Some(v);self.settings.effort=self.effort.clone();self.save();},
             Message::Write(v) if !self.busy && !self.command_busy=>self.workspace_write=v,
-            Message::Prompt(v)=>self.prompt=v,
+            Message::Prompt(v)=>{if v.len()<=65536{self.prompt=v;}else{self.status="Prompt exceeds 64 KiB.".into();}},
             Message::Send if self.project_ready() && self.thread.is_some() && !self.prompt.trim().is_empty()=>{
                 let prompt=self.prompt.trim().to_owned();
                 let mut params=json!({"threadId":self.thread,"cwd":self.cwd,"input":[{"type":"text","text":prompt}],
@@ -570,7 +585,7 @@ impl Space {
         }
     }
     fn btn<'a>(&self,content:impl Into<Element<'a,Message>>)->iced::widget::Button<'a,Message>{
-        button(content).padding([9,14]).style(self.button_style(0))
+        button(content).padding([self.settings.button_padding,self.settings.button_padding+5.0]).style(self.button_style(0))
     }
     fn input<'a>(&self,placeholder:&str,value:&str)->iced::widget::TextInput<'a,Message>{
         let radius=self.settings.input_radius;
@@ -588,9 +603,9 @@ impl Space {
         })
     }
     fn panel<'a>(&self,content:impl Into<Element<'a,Message>>,width:Length)->iced::widget::Container<'a,Message> {
-        let radius=self.settings.radius;let border_width=if self.settings.borders{1.0}else{0.0};
+        let radius=self.settings.radius;let border_width=if self.settings.borders{self.settings.border_width}else{0.0};
         let dark=appearance::dark(&self.settings.background);
-        let surface=appearance::surface(&self.settings.background);
+        let surface=if self.settings.panel_color=="Auto"{appearance::surface(&self.settings.background)}else{let candidate=appearance::base(&self.settings.panel_color);if appearance::dark(&self.settings.background)==appearance::dark(&self.settings.panel_color){candidate}else{appearance::surface(&self.settings.background)}};
         let alpha=if self.settings.low_power {1.0}else{self.settings.opacity};
         container(content).padding(self.settings.spacing+4.0).width(width).style(move |_|container::Style{
             background:Some(Color::from_rgba(surface.r,surface.g,surface.b,alpha).into()),
@@ -674,7 +689,7 @@ impl Space {
                 for model in &self.models{body=body.push(self.panel(column![text(&model.label).size(16),text(model.efforts.join(" · ")).size(12)].spacing(4),Length::Fill));}
                 body.into()
             }
-            Section::General=>column![text("General").size(26),checkbox("Connect automatically",self.settings.auto_connect).on_toggle(Message::AutoConnect),checkbox("Restore last project on launch",self.settings.restore_project).on_toggle(Message::RestoreProject),checkbox("Show connection status",self.settings.show_status).on_toggle(Message::ShowStatus),checkbox("Show sidebar",self.settings.sidebar_visible).on_toggle(Message::SidebarVisible),text("Preferences are saved automatically.").size(12)].spacing(16).into(),
+            Section::General=>column![text("General").size(26),checkbox("Connect automatically",self.settings.auto_connect).on_toggle(Message::AutoConnect),checkbox("Restore last project on launch",self.settings.restore_project).on_toggle(Message::RestoreProject),checkbox("Show connection status",self.settings.show_status).on_toggle(Message::ShowStatus),checkbox("Show sidebar",self.settings.sidebar_visible).on_toggle(Message::SidebarVisible),checkbox("Show console tab",self.settings.show_console).on_toggle(Message::ShowConsole),checkbox("Show model selector in chat",self.settings.show_model_picker).on_toggle(Message::ShowModelPicker),checkbox("Show copy button in chat",self.settings.show_copy).on_toggle(Message::ShowCopy),text("Preferences are saved automatically.").size(12)].spacing(16).into(),
             Section::Performance=>column![text("Performance").size(26),checkbox("Low-power mode",self.settings.low_power).on_toggle(Message::LowPower),text("Initial chat display budget (bytes)").size(14),self.pick(["8000","16000","24000","48000","64000"].map(str::to_owned).to_vec(),Some(self.settings.history_chunk.to_string()),Message::HistoryChunk).width(Length::Fill),text("Idle event interval (ms)").size(14),self.pick(["250","500","1000","1500"].map(str::to_owned).to_vec(),Some(self.settings.idle_poll_ms.to_string()),Message::IdlePoll).width(Length::Fill),text("Active requests keep their faster polling rate. Lower history budgets reduce text layout work; earlier buffered text remains available.").size(13)].spacing(14).into(),
             Section::Archive=>{
                 let mut body=column![text("Archived chats").size(26),text("Archive or restore conversations in the official Codex history.").size(13)].spacing(12);
@@ -686,7 +701,7 @@ impl Space {
                 if self.archive_cursor.is_some(){body=body.push(self.btn("Load more").on_press(Message::LoadArchive(true)));}
                 body.into()
             }
-            Section::Data=>column![text("Local data & privacy").size(26),text("CodeSpace preferences and imported wallpaper stay in the local configuration directory. Codex manages its own account credentials and conversation history.").size(14),text(format!("{} recent projects",self.settings.recent.len())).size(14),row![self.btn("Open local settings folder").on_press(Message::OpenConfig),self.btn("Clear recent projects").style(self.button_style(1)).on_press(Message::ClearRecent)].spacing(8).wrap(),self.btn("Copy current buffered chat").style(self.button_style(1)).on_press(Message::CopyChat),text("Clearing recent projects does not delete project files or Codex chats. Server-side privacy and account controls remain in the official service.").size(13)].spacing(14).into(),
+            Section::Data=>column![text("Local data & privacy").size(26),text("CodeSpace preferences and imported wallpaper stay in the local configuration directory. Codex manages its own account credentials and conversation history.").size(14),checkbox("Remember recent projects",self.settings.remember_projects).on_toggle(Message::RememberProjects),text(format!("{} recent projects",self.settings.recent.len())).size(14),row![self.btn("Open local settings folder").on_press(Message::OpenConfig),self.btn("Clear recent projects").style(self.button_style(1)).on_press(Message::ClearRecent)].spacing(8).wrap(),self.btn("Copy current buffered chat").style(self.button_style(1)).on_press(Message::CopyChat),text("Clearing recent projects does not delete project files or Codex chats. Server-side privacy and account controls remain in the official service.").size(13)].spacing(14).into(),
             Section::Plugins=>{
                 let mut refresh=self.btn("Load installed plugins");if self.ready&&!self.busy{refresh=refresh.on_press(Message::RefreshPlugins);}
                 let mut body=column![text("Installed plugins").size(26),refresh,text(&self.integration_status).size(13)].spacing(12);
@@ -709,7 +724,7 @@ impl Space {
                         self.btn("Gray").style(self.button_style(if self.settings.background=="Gray"{0}else{1})).on_press(Message::Background("Gray".into())),
                         self.btn("Black").style(self.button_style(if self.settings.background=="Black"{0}else{1})).on_press(Message::Background("Black".into()))].spacing(8).wrap(),
                     self.color_picker(),
-                    text("Layout").size(17),
+                    text("Layout").size(17),row![self.btn("Compact").on_press(Message::Preset("Compact".into())),self.btn("Balanced").on_press(Message::Preset("Balanced".into())),self.btn("Spacious").on_press(Message::Preset("Spacious".into()))].spacing(8).wrap(),text("Panel color").size(13),self.pick(["Auto","White","Mist","Ivory","Gray","Graphite","Black"].map(str::to_owned).to_vec(),Some(self.settings.panel_color.clone()),Message::PanelColor).width(Length::Fill),text(format!("Control padding · {:.0} px",self.settings.button_padding)),slider(6.0..=16.0,self.settings.button_padding,Message::ButtonPadding).step(1.0),text(format!("Border thickness · {:.1} px",self.settings.border_width)),slider(0.0..=3.0,self.settings.border_width,Message::BorderWidth).step(0.5),
                     text(format!("Interface scale · {:.0}%",self.settings.ui_scale*100.0)),slider(0.85..=1.25,self.settings.ui_scale,Message::UiScale).step(0.05),
                     text(format!("Chat text · {:.0} px",self.settings.chat_size)),slider(12.0..=22.0,self.settings.chat_size,Message::ChatSize).step(1.0),
                     self.pick(["System","Monospace"].map(str::to_owned).to_vec(),Some(self.settings.font_family.clone()),Message::FontFamily).width(Length::Fill),
@@ -728,7 +743,7 @@ impl Space {
                     self.pick(["Cover","Contain","Stretch"].map(str::to_owned).to_vec(),Some(self.settings.photo_fit.clone()),Message::PhotoFit).width(Length::Fill),
                     text(format!("Photo blur · {:.0} px",self.settings.blur)),slider(0.0..=30.0,self.settings.blur,Message::Blur).step(1.0),
                     text(format!("Photo dimming · {:.0}%",self.settings.dim*100.0)),slider(0.0..=0.8,self.settings.dim,Message::Dim).step(0.01),
-                    checkbox("Low-power mode (no photo or translucent panels)",self.settings.low_power).on_toggle(Message::LowPower),
+                    text(format!("Photo saturation · {:.0}%",self.settings.photo_saturation*100.0)),slider(0.0..=1.5,self.settings.photo_saturation,Message::PhotoSaturation).step(0.05),checkbox("Low-power mode (no photo or translucent panels)",self.settings.low_power).on_toggle(Message::LowPower),
                     row![self.btn("Reset appearance").style(self.button_style(1)).on_press(Message::ResetAppearance)].spacing(8)
                 ].spacing(12).into()
             }
@@ -773,7 +788,7 @@ impl Space {
         let sidebar=self.panel(sidebar,if compact{Length::Fill}else{Length::Fixed(self.settings.sidebar_width)}).height(Length::Fill);
         let mut tabs=row![self.btn("☰").style(self.button_style(2)).on_press(Message::ToggleSidebar)].spacing(6);
         if self.tab==Tab::Settings {tabs=tabs.push(self.btn("Back to chat").style(self.button_style(1)).on_press(Message::Tab(Tab::Chat)));}
-        else {tabs=tabs.push(self.nav("Chat",Tab::Chat)).push(self.nav("Changes",Tab::Changes)).push(self.nav("Console",Tab::Terminal));}
+        else {tabs=tabs.push(self.nav("Chat",Tab::Chat)).push(self.nav("Changes",Tab::Changes));if self.settings.show_console{tabs=tabs.push(self.nav("Console",Tab::Terminal));}}
         let mut center=column![tabs.wrap()].spacing(self.settings.spacing).width(Length::Fill).height(Length::Fill);
         let quiet=matches!(self.status.as_str(),"Engine connected."|"Chat ready."|"Turn: completed"|"Project selected. Start or resume a chat."|"Start the local Codex engine.");
         if self.settings.show_status||!quiet {center=center.push(text(&self.status).size(12));}
@@ -792,7 +807,7 @@ impl Space {
                     while !self.transcript.is_char_boundary(cut){cut+=1;}
                     let mut tools=row![].spacing(8);
                     if cut>0{tools=tools.push(self.btn("Show earlier").style(self.button_style(1)).on_press(Message::MoreHistory));}
-                    tools=tools.push(iced::widget::Space::with_width(Length::Fill)).push(self.btn("Copy").style(self.button_style(1)).on_press(Message::CopyChat));
+                    if self.settings.show_copy{tools=tools.push(iced::widget::Space::with_width(Length::Fill)).push(self.btn("Copy").style(self.button_style(1)).on_press(Message::CopyChat));}
                     center=center.push(self.panel(column![tools,scrollable(text(&self.transcript[cut..]).size(self.settings.chat_size).font(if self.settings.font_family=="Monospace"{iced::Font::MONOSPACE}else{iced::Font::DEFAULT})).height(Length::Fill)].spacing(8),Length::Fill).height(Length::Fill));
                 }
                 let efforts=self.model.as_ref().map(|m|m.efforts.clone()).unwrap_or_default();
@@ -801,7 +816,7 @@ impl Space {
                 let mut send=self.btn("Send").padding(13);if self.project_ready()&&self.thread.is_some()&&!self.prompt.trim().is_empty(){send=send.on_press(Message::Send);}
                 let mut stop=self.btn("Stop").style(self.button_style(1)).padding(13);if self.turn.is_some(){stop=stop.on_press(Message::Stop);}
                 center=center.push(self.panel(column![
-                    row![model,effort].spacing(8),
+                    if self.settings.show_model_picker{column![row![model,effort].spacing(8)]}else{column![]},
                     row![self.input("Describe your task…",&self.prompt).on_input(Message::Prompt).on_submit(Message::Send).padding(13).width(Length::Fill),send,stop].spacing(8),
                     checkbox("Allow workspace changes (network off)",self.workspace_write).on_toggle(Message::Write)
                 ].spacing(10),Length::Fill));

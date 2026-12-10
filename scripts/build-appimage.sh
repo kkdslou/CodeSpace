@@ -2,7 +2,7 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
-OUT="$ROOT/CodeSpace-0.10.0-x86_64.AppImage"
+OUT="$ROOT/CodeSpace-0.11.0-x86_64.AppImage"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 APPDIR="$WORK/CodeSpace.AppDir"

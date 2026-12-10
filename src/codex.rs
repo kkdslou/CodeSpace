@@ -1,8 +1,9 @@
 use serde_json::{json, Value};
-use std::{io::{BufRead, BufReader, Write}, process::{Command, Stdio}, sync::mpsc, thread, time::Duration};
+use std::{io::{BufRead, BufReader, Read, Write}, process::{Command, Stdio}, sync::mpsc, thread, time::Duration};
 
 #[derive(Debug)]
 pub enum Event { Frame(Value), Closed(String) }
+const MAX_FRAME:usize=4*1024*1024;
 
 pub struct Session {
     tx: mpsc::SyncSender<Value>,
@@ -26,11 +27,12 @@ impl Session {
             let reader = thread::spawn(move || {
                 let mut output = BufReader::new(output);
                 loop {
-                    let mut line = String::new();
-                    match output.read_line(&mut line) {
+                    let mut line = Vec::new();
+                    match (&mut output).take(MAX_FRAME as u64+1).read_until(b'\n',&mut line) {
                         Ok(0) | Err(_) => break,
+                        Ok(_) if line.len()>MAX_FRAME => {let _=reader_events.send(Event::Closed("Engine frame exceeded size limit.".into()));return;}
                         Ok(_) => {
-                            if let Ok(frame) = serde_json::from_str::<Value>(&line) {
+                            if let Ok(frame) = serde_json::from_slice::<Value>(&line) {
                                 if reader_events.send(Event::Frame(frame)).is_err() { return; }
                             }
                         }
@@ -58,6 +60,7 @@ impl Session {
     }
 
     pub fn send(&self, frame: Value) -> Result<(), String> {
+        if frame.to_string().len()>MAX_FRAME{return Err("Request exceeds size limit.".into());}
         self.tx.try_send(frame).map_err(|_| "Codex connection is busy or closed.".to_owned())
     }
 }
@@ -72,8 +75,9 @@ pub fn deny_unknown(id: Value) -> Value {
     json!({"id":id,"error":{"code":-32601,"message":"Unsupported server request"}})
 }
 pub fn valid_login_url(url: &str) -> bool {
-    ["https://auth.openai.com/", "https://chatgpt.com/"].iter().any(|prefix| url.starts_with(prefix))
-        && !url.chars().any(char::is_control)
+    if url.len()>8192||url.chars().any(|c|c.is_control()||c=='\\'){return false;}
+    let Ok(u)=url::Url::parse(url)else{return false;};
+    u.scheme()=="https"&&matches!(u.host_str(),Some("auth.openai.com"|"chatgpt.com"))&&u.username().is_empty()&&u.password().is_none()&&u.port().is_none()
 }
 
 #[cfg(test)]

@@ -1,5 +1,5 @@
 use iced::{Color, Theme, theme::Palette, widget::image::Handle};
-use std::{fs, io::{Cursor, Write}, path::{Path, PathBuf}, process::Command, os::unix::fs::OpenOptionsExt};
+use std::{fs, io::Cursor, path::{Path, PathBuf}, process::Command};
 use image::io::Reader;
 
 pub fn hex(s:&str)->Option<Color>{
@@ -57,11 +57,7 @@ fn target()->Result<PathBuf,String> {
     crate::settings::file().map(|p|p.with_file_name("background.png")).ok_or("Config home unavailable".into())
 }
 fn decode(path:&Path)->Result<image::DynamicImage,String>{
-    let f=fs::File::open(path).map_err(|e|e.to_string())?;
-    if f.metadata().map_err(|e|e.to_string())?.len()>32*1024*1024{return Err("Image exceeds 32 MB.".into());}
-    use std::io::Read;
-    let mut data=Vec::new(); f.take(32*1024*1024+1).read_to_end(&mut data).map_err(|e|e.to_string())?;
-    if data.len()>32*1024*1024{return Err("Image exceeds 32 MB.".into());}
+    let data=crate::storage::read_bounded(path,32*1024*1024).map_err(|e|e.to_string())?;
     let reader=||Reader::new(Cursor::new(&data)).with_guessed_format().map_err(|e|e.to_string());
     let (w,h)=reader()?.into_dimensions().map_err(|e|e.to_string())?;
     if w==0||h==0||w>8192||h>8192||u64::from(w)*u64::from(h)>30_000_000{return Err("Image dimensions exceed the supported limit.".into());}
@@ -70,20 +66,16 @@ fn decode(path:&Path)->Result<image::DynamicImage,String>{
 pub fn import(path:&Path)->Result<(),String>{
     let image=decode(path)?.resize(1920,1080,image::imageops::FilterType::Triangle);
     let path=target()?;
-    fs::create_dir_all(path.parent().ok_or("Invalid config path")?).map_err(|e|e.to_string())?;
     let mut bytes=Cursor::new(Vec::new());
     image.write_to(&mut bytes,image::ImageOutputFormat::Png).map_err(|e|e.to_string())?;
-    let tmp=path.with_extension(format!("{}.tmp",std::process::id()));
-    let mut f=fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp).map_err(|e|e.to_string())?;
-    let result=(||{f.write_all(&bytes.into_inner())?;f.sync_all()?;fs::rename(&tmp,&path)})();
-    if result.is_err(){let _=fs::remove_file(tmp);}
-    result.map_err(|e|e.to_string())
+    crate::storage::write_private(&path,&bytes.into_inner()).map_err(|e|e.to_string())
 }
-pub fn render(blur:f32,dim:f32)->Result<Handle,String>{
+
+pub fn render(blur:f32,dim:f32,saturation:f32)->Result<Handle,String>{
     let src=decode(&target()?)?;
     let mut pixels=if blur>0.1 {src.blur(blur).to_rgba8()}else{src.to_rgba8()};
     let factor=1.0-dim.clamp(0.0,0.8);
-    for p in pixels.pixels_mut(){for c in &mut p.0[..3]{*c=(f32::from(*c)*factor).round() as u8;}}
+    for p in pixels.pixels_mut(){let l=0.2126*f32::from(p[0])+0.7152*f32::from(p[1])+0.0722*f32::from(p[2]);for c in &mut p.0[..3]{*c=((l+(f32::from(*c)-l)*saturation)*factor).round().clamp(0.0,255.0) as u8;}}
     let (w,h)=pixels.dimensions();
     Ok(Handle::from_rgba(w,h,pixels.into_raw()))
 }
