@@ -2,7 +2,7 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
-OUT="$ROOT/CodeSpace-0.16.0-x86_64.AppImage"
+OUT="$ROOT/CodeSpace-0.17.0-x86_64.AppImage"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 APPDIR="$WORK/CodeSpace.AppDir"
@@ -39,7 +39,7 @@ mkdir "$WORK/check"
 EXTRACTED="$WORK/check/squashfs-root"
 test -x "$EXTRACTED/AppRun"
 test -x "$EXTRACTED/usr/bin/codespace"
-"$EXTRACTED/AppRun" --version | grep -Fx "CodeSpace 0.16.0"
+"$EXTRACTED/AppRun" --version | grep -Fx "CodeSpace 0.17.0"
 bash "$ROOT/scripts/check-restart.sh" "$EXTRACTED/AppRun"
 test -f "$EXTRACTED/codespace.desktop"
 test -f "$EXTRACTED/usr/share/licenses/codex/LICENSE"

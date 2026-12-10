@@ -46,8 +46,8 @@ jobs:
           compression-level: 0
           if-no-files-found: error
           path: |
-            CodeSpace-0.16.0-x86_64.AppImage
-            CodeSpace-0.16.0-x86_64.AppImage.sha256
+            CodeSpace-0.17.0-x86_64.AppImage
+            CodeSpace-0.17.0-x86_64.AppImage.sha256
 
   publish:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
@@ -66,5 +66,5 @@ jobs:
       - name: Publish preview
         run: |
           cd release
-          sha256sum -c CodeSpace-0.16.0-x86_64.AppImage.sha256
-          gh release create v0.16.0 --target "${{ github.sha }}" --title "CodeSpace 0.16.0 — Account isolation and sidebar cleanup" --prerelease --notes "Explicit isolated Codex data roots, account-context resets and minimal sidebar. Linux x86_64; desktop testing required." CodeSpace-0.16.0-x86_64.AppImage CodeSpace-0.16.0-x86_64.AppImage.sha256
+          sha256sum -c CodeSpace-0.17.0-x86_64.AppImage.sha256
+          gh release create v0.17.0 --target "${{ github.sha }}" --title "CodeSpace 0.17.0 — Native GPT preview and account isolation" --prerelease --notes "Native text GPT via independent Sign in with ChatGPT consent; isolated accounts and minimal sidebar. Linux x86_64; desktop testing required." CodeSpace-0.17.0-x86_64.AppImage CodeSpace-0.17.0-x86_64.AppImage.sha256

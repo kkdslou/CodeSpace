@@ -2,6 +2,7 @@ mod codex;
 mod settings;
 mod storage;
 mod profiles;
+mod gpt;
 mod appearance;
 mod updates;
 
@@ -44,7 +45,7 @@ fn item_text(item: &Value) -> String {
     }
 }
 fn open_external(path:&str,status:&mut String){match Command::new("xdg-open").arg(path).spawn(){Ok(mut child)=>{std::thread::spawn(move||{let _=child.wait();});},Err(e)=>*status=format!("Cannot open: {e}")}}
-impl Drop for Space {fn drop(&mut self){if self.dirty.is_some(){let _=self.settings.save();}}}
+impl Drop for Space {fn drop(&mut self){if let Some(c)=&self.gpt_cancel{c.store(true,std::sync::atomic::Ordering::Release);}if self.dirty.is_some(){let _=self.settings.save();}}}
 static RESTART:std::sync::atomic::AtomicBool=std::sync::atomic::AtomicBool::new(false);
 fn main() -> iced::Result {
     if std::env::args_os().nth(1).as_deref()==Some(std::ffi::OsStr::new("--version")){
@@ -86,6 +87,7 @@ enum Pending { Init, Account, Login, CancelLogin, Logout, Models, Limits, List, 
 struct Approval { id:Value, description:String, allow:bool }
 struct Space {
     account_verified:bool, discovering_accounts:bool, adding_account:bool,
+    gpt_slots:[gpt::Slot;3],gpt_busy:bool,gpt_cancel:Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,gpt_refresh_at:Instant,
     settings:Settings, project:String, cwd:Option<String>, session:Option<codex::Session>,
     next:u64, pending:HashMap<u64,(Pending,Instant)>, ready:bool, status:String,
     account:String, auth_url:Option<String>, login_id:Option<String>, limits:String,
@@ -109,7 +111,7 @@ impl Default for Space {
         let ui_theme=appearance::theme(&settings);
         let picker_hsv=appearance::hsv(appearance::accent(&settings.accent));
         let history_chunk=settings.history_chunk;
-        Self {account_verified:false,discovering_accounts:false,adding_account:false,settings, project, cwd:None, session:None, next:1, pending:HashMap::new(), ready:false,
+        Self {account_verified:false,discovering_accounts:false,adding_account:false,gpt_slots:std::array::from_fn(|_|gpt::Slot::default()),gpt_busy:false,gpt_cancel:None,gpt_refresh_at:Instant::now(),settings, project, cwd:None, session:None, next:1, pending:HashMap::new(), ready:false,
             status:"Start the local Codex engine.".into(), account:"Not connected".into(), auth_url:None, login_id:None, limits:"Unavailable".into(),
             models:vec![],model:None,effort:None,chats:vec![],thread:None,turn:None,busy:false,
             approvals:VecDeque::new(),proposed:HashMap::new(),prompt:String::new(),transcript:String::new(),output:String::new(),diff:String::new(),streamed:false,
@@ -127,6 +129,7 @@ enum Message {
     ButtonRadius(f32), InputRadius(f32), SidebarWidth(f32), UiScale(f32), ChatSize(f32), Spacing(f32), Borders(bool), SidebarVisible(bool), PhotoFit(String), FontFamily(String), ShowStatus(bool), AccentDraft(String), BaseDraft(String), ApplyAccent, ApplyBase,
     RestoreProject(bool), ShowEmail(bool), HistoryChunk(String), IdlePoll(String), LoadArchive(bool), ArchiveCurrent, RestoreChat(String), RenameDraft(String), RenameCurrent, RefreshPlugins, RefreshMcp, OpenConfig, ClearRecent, CopyDiagnostics,
     PanelColor(String), ButtonPadding(f32), BorderWidth(f32), PhotoSaturation(f32), RememberProjects(bool), ShowCopy(bool), ShowModelPicker(bool), ShowConsole(bool), Preset(String),
+    GptLogin(usize), GptSignedIn(usize,Result<gpt::Session,String>), GptCancel, GptSelect(usize), GptRefresh, GptModels(usize,Result<Vec<gpt::Model>,String>), GptModel(gpt::Model), GptPrompt(String), GptSend, GptAnswer(usize,String,Result<String,String>), GptNew, GptSignOut, GptSignedOut(usize,Result<(),String>), GptForget, GptUsage,
     SelectProfile(usize), AddAccount, DiscoverAccounts, AccountsDiscovered(Vec<(usize,Result<Option<profiles::Identity>,String>)>), SwitchMode(bool), OpenChatGPT,
     Resize(f32), ToggleSidebar, ColorTarget(bool), ColorChannel(usize,f32), MoreHistory,
     Startup, Section(Section), Search(String), Background(String), PhotoPath(String), Pick(bool), Picked(bool,Result<Option<String>,String>), ImportPhoto, Imported(Result<(),String>), PhotoRendered(Result<image::Handle,String>), Blur(f32), Dim(f32), RemovePhoto, AutoConnect(bool), ResetAppearance, CopyChat, OpenFolder, CheckUpdates, UpdateResult(Result<Option<updates::Release>,String>), InstallUpdate, InstalledUpdate(Result<String,String>), RestartUpdated, AutoCheckUpdates(bool), AutoInstallUpdates(bool), PreviewUpdates(bool), AutoRefreshModels(bool), ModelRefresh, UpdateTimer, OpenReleases,
@@ -193,8 +196,8 @@ impl Space {
         } else {json!({"type":"readOnly"})}
     }
     fn chat_mutation_pending(&self)->bool{self.pending.values().any(|(p,_)|matches!(p,Pending::ArchiveChat|Pending::RestoreChat|Pending::RenameChat|Pending::Logout))}
-    fn switch_allowed(&self)->bool{!self.discovering_accounts&&!self.busy&&!self.command_busy&&!self.update_installing&&!self.picker_busy&&self.login_id.is_none()&&!self.pending.values().any(|(p,_)|matches!(p,Pending::Login|Pending::CancelLogin|Pending::Logout|Pending::ArchiveChat|Pending::RestoreChat|Pending::RenameChat))}
-    fn can_install(&self)->bool{self.switch_allowed()&&!self.photo_busy&&!self.update_busy&&!self.update_installed&&self.prompt.trim().is_empty()&&self.auth_url.is_none()&&self.approvals.is_empty()}
+    fn switch_allowed(&self)->bool{!self.gpt_busy&&!self.discovering_accounts&&!self.busy&&!self.command_busy&&!self.update_installing&&!self.picker_busy&&self.login_id.is_none()&&!self.pending.values().any(|(p,_)|matches!(p,Pending::Login|Pending::CancelLogin|Pending::Logout|Pending::ArchiveChat|Pending::RestoreChat|Pending::RenameChat))}
+    fn can_install(&self)->bool{self.switch_allowed()&&self.gpt_slots.iter().all(|slot|slot.draft.trim().is_empty())&&!self.photo_busy&&!self.update_busy&&!self.update_installed&&self.prompt.trim().is_empty()&&self.auth_url.is_none()&&self.approvals.is_empty()}
     fn project_ready(&self)->bool { self.ready && self.account_verified && !self.settings.web_mode && !self.update_installing && self.cwd.is_some() && !self.busy && !self.command_busy && !self.chat_mutation_pending() }
     fn save(&mut self) {
         self.dirty=None;
@@ -258,6 +261,65 @@ impl Space {
             Message::OpenConfig=>{if let Some(path)=settings::file().and_then(|p|p.parent().map(|p|p.to_path_buf())){if let Err(e)=std::fs::create_dir_all(&path){self.status=e.to_string();}else{open_external(&path.to_string_lossy(),&mut self.status);}}}
             Message::ClearRecent=>{self.settings.recent.clear();self.save();self.status="Recent project list cleared.".into();}
             Message::CopyDiagnostics=>return iced::clipboard::write(format!("CodeSpace {}\nOS: {}\nArchitecture: {}\nEngine: {}\nTheme: {}\nModels available: {}\nLow power: {}\nWindow width: {:.0}",env!("CARGO_PKG_VERSION"),std::env::consts::OS,std::env::consts::ARCH,if self.ready{"connected"}else{"disconnected"},self.settings.background,self.models.len(),self.settings.low_power,self.window_width)),
+            Message::GptLogin(i) if self.settings.web_mode&&!self.gpt_busy&&!self.update_installing&&i<3=>{
+                let host=self.settings.gpt_host.get_or_insert_with(gpt::host_id).clone();
+                if let Err(e)=self.settings.save(){self.status=format!("Cannot save host registration: {e}");return Task::none();}
+                let previous=self.settings.gpt_registrations[i].clone();
+                let cancel=std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));self.gpt_cancel=Some(cancel.clone());self.gpt_busy=true;
+                self.status="Complete sign-in and grant ChatGPT plan permission in your browser.".into();
+                return Task::perform(async move{tokio::task::spawn_blocking(move||gpt::sign_in(host,previous,cancel)).await.map_err(|_|"Sign-in worker failed.".to_owned()).and_then(|r|r)},move|r|Message::GptSignedIn(i,r));
+            }
+            Message::GptCancel=>{if let Some(c)=&self.gpt_cancel{c.store(true,std::sync::atomic::Ordering::Release);self.status="Cancelling sign-in…".into();}}
+            Message::GptSignedIn(i,result)=>{
+                self.gpt_busy=false;let cancelled=self.gpt_cancel.take().is_some_and(|c|c.load(std::sync::atomic::Ordering::Acquire));
+                if cancelled{self.status="Sign-in cancelled.".into();return Task::none();}
+                match result{
+                    Ok(session) if i<3=>{
+                        if self.settings.gpt_registrations.iter().enumerate().any(|(j,other)|j!=i&&other.as_ref().is_some_and(|r|r.client_id==session.registration.client_id)){
+                            self.status="This registration is already saved.".into();return Task::none();
+                        }
+                        self.settings.gpt_registrations[i]=Some(session.registration.clone());self.settings.gpt_active=i;
+                        self.gpt_slots[i].session=Some(session);self.gpt_slots[i].models.clear();self.gpt_slots[i].model=None;self.gpt_slots[i].status="Connected. Loading models…".into();
+                        self.save();self.status="GPT connected with your authorized ChatGPT plan.".into();
+                        return Task::done(Message::GptRefresh);
+                    }
+                    Ok(_)=>{},Err(e)=>self.status=e,
+                }
+            }
+            Message::GptSelect(i) if self.settings.web_mode&&!self.gpt_busy&&i<3&&self.settings.gpt_registrations[i].is_some()=>{
+                self.settings.gpt_active=i;self.save();self.status="GPT account selected.".into();
+                if self.gpt_slots[i].session.as_ref().is_some_and(gpt::Session::fresh){return Task::done(Message::GptRefresh);}
+            }
+            Message::GptRefresh if self.settings.web_mode&&!self.gpt_busy&&!self.update_installing=>{
+                let i=self.settings.gpt_active;
+                if let Some(session)=self.gpt_slots[i].session.clone(){self.gpt_busy=true;self.gpt_refresh_at=Instant::now();return Task::perform(async move{tokio::task::spawn_blocking(move||gpt::models(&session)).await.map_err(|_|"Model worker failed.".to_owned()).and_then(|r|r)},move|r|Message::GptModels(i,r));}
+            }
+            Message::GptModels(i,r)=>{
+                self.gpt_busy=false;
+                if i<3{match r{Ok(models)=>{let slot=&mut self.gpt_slots[i];let selected=slot.model.as_ref().map(|m|m.slug.clone());slot.model=models.iter().find(|m|Some(&m.slug)==selected.as_ref()).cloned().or_else(||models.first().cloned());slot.models=models;slot.status=if slot.models.is_empty(){"No displayable models for this account.".into()}else{"Ready".into()};},Err(e)=>self.gpt_slots[i].status=e}}
+            }
+            Message::GptModel(model) if self.settings.web_mode&&!self.gpt_busy=>{let slot=&mut self.gpt_slots[self.settings.gpt_active];if slot.models.contains(&model){slot.model=Some(model);}}
+            Message::GptPrompt(v) if self.settings.web_mode&&!self.gpt_busy=>{if v.len()<=65_536{self.gpt_slots[self.settings.gpt_active].draft=v;}else{self.status="GPT prompt is too large.".into();}}
+            Message::GptNew if self.settings.web_mode&&!self.gpt_busy=>{let slot=&mut self.gpt_slots[self.settings.gpt_active];slot.history.clear();slot.draft.clear();self.tab=Tab::Chat;}
+            Message::GptSend if self.settings.web_mode&&!self.gpt_busy&&!self.update_installing=>{
+                let i=self.settings.gpt_active;let slot=&self.gpt_slots[i];let prompt=slot.draft.trim().to_owned();
+                if !prompt.is_empty(){if let (Some(session),Some(model))=(slot.session.clone(),slot.model.clone()){
+                    if !session.fresh(){self.status="GPT session expired. Reconnect in Settings.".into();return Task::none();}
+                    let history=slot.history.clone();self.gpt_busy=true;self.gpt_slots[i].status="Generating…".into();let request=prompt.clone();
+                    return Task::perform(async move{tokio::task::spawn_blocking(move||gpt::answer(&session,&model,history,request)).await.map_err(|_|"GPT worker failed.".to_owned()).and_then(|r|r)},move|r|Message::GptAnswer(i,prompt.clone(),r));
+                }}
+            }
+            Message::GptAnswer(i,prompt,r)=>{
+                self.gpt_busy=false;if i<3{let slot=&mut self.gpt_slots[i];match r{Ok(answer)=>{slot.history.push(gpt::ChatMessage::user(prompt));slot.history.push(gpt::ChatMessage::assistant(answer));gpt::trim_history(&mut slot.history);slot.draft.clear();slot.status="Ready".into();},Err(e)=>slot.status=e}}
+            }
+            Message::GptSignOut if self.settings.web_mode&&!self.gpt_busy=>{
+                let i=self.settings.gpt_active;let session=self.gpt_slots[i].session.take();self.gpt_slots[i]=gpt::Slot::default();
+                if let Some(session)=session{self.gpt_busy=true;return Task::perform(async move{tokio::task::spawn_blocking(move||gpt::revoke(session)).await.map_err(|_|"Remote revocation not confirmed.".to_owned()).and_then(|r|r)},move|r|Message::GptSignedOut(i,r));}
+                self.status="GPT signed out locally.".into();
+            }
+            Message::GptSignedOut(_,r)=>{self.gpt_busy=false;self.status=match r{Ok(())=>"GPT signed out.".into(),Err(e)=>format!("Signed out locally. {e}")};}
+            Message::GptForget if self.settings.web_mode&&!self.gpt_busy&&self.gpt_slots[self.settings.gpt_active].session.is_none()=>{let i=self.settings.gpt_active;self.settings.gpt_registrations[i]=None;self.gpt_slots[i]=gpt::Slot::default();self.save();}
+            Message::GptUsage=>open_external("https://chatgpt.com/settings/usage",&mut self.status),
             Message::DiscoverAccounts if !self.discovering_accounts&&self.switch_allowed()&&!self.settings.web_mode=>{
                 let indices=(0..profiles::COUNT).filter(|i|*i!=self.settings.active_profile&&profiles::existing(*i)).collect::<Vec<_>>();
                 if indices.is_empty(){return Task::none();}
@@ -287,7 +349,7 @@ impl Space {
                 self.adding_account=false;self.settings.switch_profile(index);self.project=if self.settings.restore_project{self.settings.recent.first().cloned().unwrap_or_default()}else{String::new()};self.save();self.status="Connecting to selected account…".into();
                 if !self.settings.web_mode{return Task::done(Message::Connect);}
             }
-            Message::SwitchMode(web) if self.switch_allowed()&&self.prompt.trim().is_empty()=>{if self.settings.web_mode!=web{self.disconnect();self.prompt.clear();self.command.clear();self.settings.web_mode=web;self.tab=Tab::Chat;self.compact_drawer=false;self.save();self.status=if web{"ChatGPT opens in your browser.".into()}else{"Connecting to Codex…".into()};if !web{self.project=if self.settings.restore_project{self.settings.recent.first().cloned().unwrap_or_default()}else{String::new()};return Task::done(Message::Connect);}}}
+            Message::SwitchMode(web) if self.switch_allowed()&&self.prompt.trim().is_empty()=>{if self.settings.web_mode!=web{self.disconnect();self.prompt.clear();self.command.clear();self.settings.web_mode=web;self.tab=Tab::Chat;self.compact_drawer=false;self.save();self.status=if web{"GPT mode · separate ChatGPT authorization.".into()}else{"Connecting to Codex…".into()};if !web{self.project=if self.settings.restore_project{self.settings.recent.first().cloned().unwrap_or_default()}else{String::new()};return Task::done(Message::Connect);}}}
             Message::OpenChatGPT=>open_external("https://chatgpt.com/",&mut self.status),
             Message::Startup=>{let mut tasks=vec![];if self.settings.auto_check_updates{tasks.push(Task::done(Message::CheckUpdates));}if self.settings.auto_connect&&!self.settings.web_mode{tasks.push(Task::done(Message::Connect));}if self.settings.photo&&!self.settings.low_power{tasks.push(self.render_photo());}return Task::batch(tasks);}
             Message::ButtonRadius(v)=>{self.settings.button_radius=v;self.dirty=Some(Instant::now());}
@@ -325,7 +387,7 @@ impl Space {
             Message::AutoInstallUpdates(v)=>{self.settings.auto_install_updates=v;self.save();if v&&self.available_update.is_some(){return Task::done(Message::InstallUpdate);}}
             Message::PreviewUpdates(v) if !self.update_busy=>{self.settings.preview_updates=v;self.available_update=None;self.save();return Task::done(Message::CheckUpdates);}
             Message::AutoRefreshModels(v)=>{self.settings.auto_refresh_models=v;self.save();if v{self.refresh_models();}}
-            Message::ModelRefresh=>{if self.settings.auto_refresh_models&&self.model_refresh_at.elapsed()>=Duration::from_secs(300)&&!self.busy&&!self.command_busy{self.refresh_models();}if self.settings.auto_install_updates&&self.available_update.is_some()&&!self.busy&&!self.command_busy&&!self.update_busy&&!self.update_installed&&!self.chat_mutation_pending(){return Task::done(Message::InstallUpdate);}}
+            Message::ModelRefresh=>{if self.settings.web_mode&&self.settings.auto_refresh_models&&!self.gpt_busy&&self.gpt_refresh_at.elapsed()>=Duration::from_secs(300)&&self.gpt_slots[self.settings.gpt_active].session.as_ref().is_some_and(gpt::Session::fresh){return Task::done(Message::GptRefresh);}if self.settings.auto_refresh_models&&self.model_refresh_at.elapsed()>=Duration::from_secs(300)&&!self.busy&&!self.command_busy{self.refresh_models();}if self.settings.auto_install_updates&&self.available_update.is_some()&&!self.busy&&!self.command_busy&&!self.update_busy&&!self.update_installed&&!self.chat_mutation_pending(){return Task::done(Message::InstallUpdate);}}
             Message::UpdateTimer=>return Task::done(Message::CheckUpdates),
             Message::CheckUpdates if !self.update_busy&&!self.update_installed=>{self.update_busy=true;self.update_status="Checking…".into();let preview=self.settings.preview_updates;return Task::perform(async move{tokio::task::spawn_blocking(move||updates::check(preview)).await.map_err(|e|e.to_string()).and_then(|r|r)},Message::UpdateResult);}
             Message::UpdateResult(r)=>{self.update_busy=false;match r{Ok(Some(v))=>{self.update_status=format!("Version {} is available.",v.version);self.available_update=Some(v);if self.settings.auto_install_updates&&!self.busy&&!self.command_busy&&!self.chat_mutation_pending(){return Task::done(Message::InstallUpdate);}},Ok(None)=>{self.available_update=None;self.update_status="No newer verified release found.".into();},Err(e)=>{self.available_update=None;self.update_status=e;}}}
@@ -348,7 +410,7 @@ impl Space {
                 let home=match profiles::home(self.settings.active_profile){Ok(h)=>h,Err(e)=>{self.status=format!("Cannot prepare profile: {e}");return Task::none();}};
                 self.session=Some(codex::Session::start(self.settings.binary.clone(),home,self.settings.active_profile!=0));
                 self.status="Connecting…".into();
-                self.rpc(Pending::Init,"initialize",json!({"clientInfo":{"name":"codespace","title":"CodeSpace","version":"0.16.0"}}));
+                self.rpc(Pending::Init,"initialize",json!({"clientInfo":{"name":"codespace","title":"CodeSpace","version":"0.17.0"}}));
             }
             Message::Disconnect if self.switch_allowed()=>{self.disconnect();self.project=if self.settings.restore_project{self.settings.recent.first().cloned().unwrap_or_default()}else{String::new()};self.status="Disconnected.".into();}
             Message::Refresh if self.ready && !self.busy=>{self.refresh();self.list();}
@@ -735,6 +797,49 @@ impl Space {
         if self.discovering_accounts{items=items.push(text("Checking saved accounts…").size(11));}
         items.into()
     }
+    fn active_name(&self)->String{
+        if self.settings.web_mode{self.settings.gpt_registrations[self.settings.gpt_active].as_ref().map(|r|r.label(self.settings.show_email)).unwrap_or_else(||"Sign in".into())}
+        else{self.settings.identities[self.settings.active_profile].as_ref().map(|a|a.label(self.settings.show_email)).unwrap_or_else(||"Sign in".into())}
+    }
+    fn gpt_account_view(&self)->Element<'_,Message>{
+        let active=self.settings.gpt_active;let slot=&self.gpt_slots[active];
+        let mut body=column![text("GPT accounts").size(26),text("Each connection uses separate official ChatGPT consent. No Codex credentials are used.").size(13)].spacing(12);
+        for (i,reg) in self.settings.gpt_registrations.iter().enumerate(){if let Some(reg)=reg{
+            let label=format!("{}{}",if i==active{"✓  "}else{""},reg.label(self.settings.show_email));
+            let mut b=self.btn(text(label).size(14)).width(Length::Fill).style(self.button_style(if i==active{1}else{2}));
+            if !self.gpt_busy&&i!=active{b=b.on_press(Message::GptSelect(i));}
+            body=body.push(b);
+        }}
+        if let Some(i)=self.settings.gpt_registrations.iter().position(|r|r.is_none()){let mut add=self.btn("+ Add GPT account").style(self.button_style(1));if !self.gpt_busy{add=add.on_press(Message::GptLogin(i));}body=body.push(add);}
+        let fresh=slot.session.as_ref().is_some_and(gpt::Session::fresh);
+        let mut login=self.btn(if self.settings.gpt_registrations[active].is_some(){"Reconnect with ChatGPT"}else{"Continue with ChatGPT"});
+        if !self.gpt_busy&&!fresh{login=login.on_press(Message::GptLogin(active));}
+        let mut logout=self.btn("Sign out").style(self.button_style(1));if !self.gpt_busy&&slot.session.is_some(){logout=logout.on_press(Message::GptSignOut);}
+        body=body.push(row![login,logout].spacing(8).wrap());
+        if !self.gpt_busy&&slot.session.is_none()&&self.settings.gpt_registrations[active].is_some(){body=body.push(self.btn("Forget saved connection").style(self.button_style(2)).on_press(Message::GptForget));}
+        if self.gpt_cancel.is_some(){body=body.push(self.btn("Cancel sign-in").style(self.button_style(1)).on_press(Message::GptCancel));}
+        body.push(text(if fresh{"Using ChatGPT plan"}else{"Not connected · sign-in required"}).size(14)).push(checkbox("Show email address",self.settings.show_email).on_toggle(Message::ShowEmail)).push(self.btn("Manage ChatGPT usage").style(self.button_style(1)).on_press(Message::GptUsage)).push(text("Preview: authorization tokens and chats are kept in memory only. Reconnect after restart or expiry. Eligible accounts and explicit plan permission are required.").size(12)).into()
+    }
+    fn gpt_chat_view(&self)->Element<'_,Message>{
+        let i=self.settings.gpt_active;let slot=&self.gpt_slots[i];let fresh=slot.session.as_ref().is_some_and(gpt::Session::fresh);
+        let mut history=String::new();for message in &slot.history{history.push_str(&message.render());}
+        let mut body=column![].spacing(10).height(Length::Fill);
+        if !fresh{
+            let mut login=self.btn("Continue with ChatGPT");if !self.gpt_busy{login=login.on_press(Message::GptLogin(i));}
+            let mut start=column![text("GPT").size(30),text("Chat directly in CodeSpace using your authorized ChatGPT plan.").size(15),login,self.btn("Open ChatGPT website").style(self.button_style(1)).on_press(Message::OpenChatGPT)].spacing(12);
+            if self.gpt_cancel.is_some(){start=start.push(self.btn("Cancel sign-in").style(self.button_style(1)).on_press(Message::GptCancel));}
+            body=body.push(self.panel(container(start).center_x(Length::Fill).center_y(Length::Fill),Length::Fill).height(Length::Fill));
+        }else{
+            let content=if history.is_empty(){"How can I help?".to_owned()}else{history};
+            body=body.push(self.panel(scrollable(text(content).size(self.settings.chat_size)).height(Length::Fill),Length::Fill).height(Length::Fill));
+            let mut refresh=self.btn("Refresh models").style(self.button_style(1));if !self.gpt_busy{refresh=refresh.on_press(Message::GptRefresh);}
+            let picker=self.pick(slot.models.clone(),slot.model.clone(),Message::GptModel).placeholder("Choose a model").width(Length::Fill);
+            let mut send=self.btn("Send");if !self.gpt_busy&&slot.model.is_some()&&!slot.draft.trim().is_empty(){send=send.on_press(Message::GptSend);}
+            let mut input=self.input("Message GPT…",&slot.draft).width(Length::Fill);if !self.gpt_busy{input=input.on_input(Message::GptPrompt).on_submit(Message::GptSend);}
+            body=body.push(self.panel(column![row![picker,refresh].spacing(8),row![input,send].spacing(8),text("Using ChatGPT plan · no workspace or shell access").size(12),text(&slot.status).size(13)].spacing(8),Length::Fill));
+        }
+        body.into()
+    }
     fn account_view(&self)->Element<'_,Message>{
         let mut engine=self.input("Codex executable",&self.settings.binary).padding(11);
         if self.session.is_none(){engine=engine.on_input(Message::Binary);}
@@ -792,6 +897,7 @@ impl Space {
         for (group,items) in groups{menu=menu.push(container(text(group).size(11)).padding([10,8]));for section in items{menu=menu.push(self.section_button(&section.to_string(),*section).width(Length::Fill));}}
         let narrow=self.window_width/self.settings.ui_scale<1050.0;
         let body:Element<'_,Message>=match self.section{
+            Section::Account if self.settings.web_mode=>self.gpt_account_view(),
             Section::Account=>column![self.account_view(),checkbox("Show email address",self.settings.show_email).on_toggle(Message::ShowEmail),text(if self.settings.show_email{self.email.as_str()}else{"Email hidden"}).size(14),text(if self.workspace_name.is_empty(){"Workspace unavailable"}else{self.workspace_name.as_str()}).size(14),text("Credentials are managed by the official Codex engine.").size(12)].spacing(12).into(),
             Section::Usage=>{
                 let mut body=column![text("Usage").size(26),text(&self.account).size(15),text(&self.limits).size(14)].spacing(14);
@@ -901,11 +1007,12 @@ impl Space {
             if self.project_ready(){b=b.on_press(Message::SelectChat(c.clone()));}chats=chats.push(b);
         }
         sidebar=sidebar.push(scrollable(chats).height(Length::Fill))
-            .push(row![self.btn(text(self.settings.identities[self.settings.active_profile].as_ref().map(|a|a.label(self.settings.show_email)).unwrap_or_else(||"Sign in".into())).size(13)).style(self.button_style(2)).width(Length::Fill).on_press(Message::Section(Section::Account)),self.btn("Settings").style(self.button_style(1)).on_press(Message::Section(Section::Appearance))].spacing(6));
+            .push(row![self.btn(text(self.active_name()).size(13)).style(self.button_style(2)).width(Length::Fill).on_press(Message::Section(Section::Account)),self.btn("Settings").style(self.button_style(1)).on_press(Message::Section(Section::Appearance))].spacing(6));
+        if self.settings.web_mode{let mut new=self.btn("+ New chat").width(Length::Fill);if !self.gpt_busy{new=new.on_press(Message::GptNew);}sidebar=column![text("CodeSpace").size(28).color(appearance::accent(&self.settings.accent)),new,iced::widget::Space::with_height(Length::Fill),row![self.btn(text(self.active_name()).size(13)).style(self.button_style(2)).width(Length::Fill).on_press(Message::Section(Section::Account)),self.btn("Settings").style(self.button_style(1)).on_press(Message::Section(Section::Appearance))].spacing(6)].spacing(10);}
         let compact=self.compact();
         let sidebar=self.panel(sidebar,if compact{Length::Fill}else{Length::Fixed(self.settings.sidebar_width)}).height(Length::Fill);
         let mut tabs=row![self.btn("☰").style(self.button_style(2)).on_press(Message::ToggleSidebar)].spacing(6);
-        let mut codex=self.btn("Codex").style(self.button_style(if self.settings.web_mode{2}else{0}));let mut gpt=self.btn("GPT · Web").style(self.button_style(if self.settings.web_mode{0}else{2}));if self.switch_allowed(){codex=codex.on_press(Message::SwitchMode(false));gpt=gpt.on_press(Message::SwitchMode(true));}tabs=tabs.push(codex).push(gpt);
+        let mut codex=self.btn("Codex").style(self.button_style(if self.settings.web_mode{2}else{0}));let mut gpt=self.btn("GPT").style(self.button_style(if self.settings.web_mode{0}else{2}));if self.switch_allowed(){codex=codex.on_press(Message::SwitchMode(false));gpt=gpt.on_press(Message::SwitchMode(true));}tabs=tabs.push(codex).push(gpt);
         if self.tab==Tab::Settings {tabs=tabs.push(self.btn("Back to chat").style(self.button_style(1)).on_press(Message::Tab(Tab::Chat)));}
         else if !self.settings.web_mode {tabs=tabs.push(self.nav("Chat",Tab::Chat)).push(self.nav("Changes",Tab::Changes));if self.settings.show_console{tabs=tabs.push(self.nav("Console",Tab::Terminal));}}
         let mut center=column![tabs.wrap()].spacing(self.settings.spacing).width(Length::Fill).height(Length::Fill);
@@ -916,10 +1023,7 @@ impl Space {
             center=center.push(self.panel(column![text("Review requested file change").size(17),scrollable(text(&a.description).size(12)).height(Length::Fixed(150.0)),row![yes,self.btn("Decline").style(self.button_style(1)).on_press(Message::Approve(a.id.clone(),false))].spacing(8)].spacing(8),Length::Fill));
         }
         match self.tab{
-            Tab::Chat if self.settings.web_mode=>{
-                let body=column![text("ChatGPT").size(32),text("Open the official ChatGPT in your browser.").size(15),self.btn("Open ChatGPT").on_press(Message::OpenChatGPT),text("Browser sign-in is separate from CodeSpace Codex profiles. No web credentials are copied.").size(13)].spacing(14);
-                center=center.push(self.panel(container(body).center_x(Length::Fill).center_y(Length::Fill),Length::Fill).height(Length::Fill));
-            }
+            Tab::Chat if self.settings.web_mode=>{center=center.push(self.gpt_chat_view());}
             Tab::Chat=>{
                 if self.transcript.is_empty(){
                     let mut start=column![text(if self.thread.is_some(){"What shall we build?"}else{"New conversation"}).size(29)].spacing(13);
