@@ -108,7 +108,7 @@ struct Space {
     models:Vec<Model>, model:Option<Model>, effort:Option<String>,
     chats:Vec<Chat>, chat_cursor:Option<String>, chat_append:bool, thread:Option<String>, turn:Option<String>, busy:bool,
     approvals:VecDeque<Approval>, proposed:HashMap<String,String>,
-    prompt:String, prompt_editor:text_editor::Content, sent_prompt:Option<String>, prompt_epoch:u64,prompt_loading:bool,prompt_notice:String, transcript:String, conversation:chat_ui::Conversation, follow_chat:bool, scroll_latest:bool, activity:activity::Activity, console_follow:bool, console_dirty:bool, console_jump:bool, output:String, diff:String, streamed:bool,
+    prompt:String, prompt_editor:text_editor::Content, sent_prompt:Option<String>, prompt_epoch:u64,prompt_loading:bool,prompt_notice:String, transcript:String, conversation:chat_ui::Conversation, follow_chat:bool, scroll_latest:bool, activity:activity::Activity, details_follow:bool, details_dirty:bool, details_jump:bool, console_follow:bool, console_dirty:bool, console_jump:bool, output:String, diff:String, streamed:bool,
     workspace_write:bool, workspace_network:bool, network_confirm:bool, tab:Tab, command:String, command_busy:bool, dirty:Option<Instant>,
     email:String, workspace_name:String, quota_windows:Vec<(String,f32,String)>, archived:Vec<Chat>, archive_cursor:Option<String>, archive_append:bool, archive_loaded:bool, rename_draft:String, plugins:Vec<chat_ui::Plugin>, plugin_confirm:Option<PluginAction>, plugin_search:String, mcp_servers:Vec<String>, integration_status:String,
     accent_draft:String, base_draft:String,
@@ -128,7 +128,7 @@ impl Default for Space {
         Self {context:None,mutation_target:None,account_verified:false,discovering_accounts:false,adding_account:false,auth_check_at:Instant::now(),login_started:None,device_code:None,auth_notice:String::new(),project_id:None,roots:vec![],project_name:String::new(),project_roots:vec![],project_edit:None,folder_name:String::new(),send_on_start:false,settings, project, cwd:None, session:None, next:1, pending:HashMap::new(), ready:false,
             status:"Start the local Codex engine.".into(), account:"Not connected".into(), auth_url:None, login_id:None, limits:"Unavailable".into(),
             models:vec![],model:None,effort:None,chats:vec![],chat_cursor:None,chat_append:false,thread:None,turn:None,busy:false,
-            approvals:VecDeque::new(),proposed:HashMap::new(),prompt:String::new(),prompt_editor:text_editor::Content::new(),sent_prompt:None,prompt_epoch:0,prompt_loading:false,prompt_notice:String::new(),transcript:String::new(),conversation:chat_ui::Conversation::default(),follow_chat:true,scroll_latest:false,activity:activity::Activity::default(),console_follow:true,console_dirty:false,console_jump:false,output:String::new(),diff:String::new(),streamed:false,
+            approvals:VecDeque::new(),proposed:HashMap::new(),prompt:String::new(),prompt_editor:text_editor::Content::new(),sent_prompt:None,prompt_epoch:0,prompt_loading:false,prompt_notice:String::new(),transcript:String::new(),conversation:chat_ui::Conversation::default(),follow_chat:true,scroll_latest:false,activity:activity::Activity::default(),details_follow:true,details_dirty:false,details_jump:false,console_follow:true,console_dirty:false,console_jump:false,output:String::new(),diff:String::new(),streamed:false,
             workspace_write:false,workspace_network:false,network_confirm:false,tab:Tab::Chat,command:String::new(),command_busy:false,dirty:None,
             email:String::new(),workspace_name:String::new(),quota_windows:vec![],archived:vec![],archive_cursor:None,archive_append:false,archive_loaded:false,rename_draft:String::new(),plugins:vec![],plugin_confirm:None,plugin_search:String::new(),mcp_servers:vec![],integration_status:"Not loaded".into(),
             accent_draft,base_draft,ui_theme,color_target:false,picker_hsv,window_width:1220.0,compact_drawer:false,transcript_limit:history_chunk,section:Section::Appearance,search:String::new(),photo_path:String::new(),photo_handle:None,photo_busy:false,photo_dirty:false,photo_changed:None,picker_busy:false,update_busy:false,update_status:"Checking is enabled by default.".into(),available_update:None,update_installed:false,update_installing:false,model_refresh_at:Instant::now(),model_pages:vec![],model_default:None,model_cursor:None,model_page_count:0 }
@@ -136,7 +136,7 @@ impl Default for Space {
 }
 #[derive(Debug, Clone)]
 enum Message {
-    ScrollConsole(f32), LatestConsole, CopyConsole, ToggleActivity, ScrollChat(f32), LatestChat, CopyBubble(String), Zoom(i32), PluginSearch(String), PluginChoose(PluginAction), PluginConfirm, PluginCancel,
+    ScrollConsole(f32), LatestConsole, CopyConsole, ToggleActivity, ScrollDetails(f32), LatestDetails, ScrollChat(f32), LatestChat, CopyBubble(String), Zoom(i32), PluginSearch(String), PluginChoose(PluginAction), PluginConfirm, PluginCancel,
     Context(ContextTarget), CloseContext, ContextRename, ContextDraft(String), ContextSave, ContextArchive, ContextDelete, ContextConfirm,
     Binary(String), Project(String), Connect, Disconnect, Tick, Refresh, Login, DeviceLogin, CheckLogin, OpenLogin, CancelLogin, Logout,
     UseProject, Recent(String), NewChat, SelectChat(Chat), Model(Model), Effort(String), Write(bool), Network(bool), NetworkConfirm, NetworkCancel,
@@ -232,7 +232,7 @@ impl Space {
         }
     }
     fn reset_chat(&mut self) {
-        self.prompt_epoch=self.prompt_epoch.wrapping_add(1);self.prompt_loading=false;self.prompt_notice.clear();self.send_on_start=false;self.thread=None;self.turn=None;self.transcript_limit=self.settings.history_chunk;self.rename_draft.clear();self.transcript.clear();self.conversation.clear();self.follow_chat=true;self.scroll_latest=true;self.activity=activity::Activity::default();self.console_follow=true;self.console_dirty=true;self.console_jump=true;self.output.clear();self.diff.clear();
+        self.prompt_epoch=self.prompt_epoch.wrapping_add(1);self.prompt_loading=false;self.prompt_notice.clear();self.send_on_start=false;self.thread=None;self.turn=None;self.transcript_limit=self.settings.history_chunk;self.rename_draft.clear();self.transcript.clear();self.conversation.clear();self.follow_chat=true;self.scroll_latest=true;self.activity=activity::Activity::default();self.details_follow=true;self.details_dirty=false;self.details_jump=false;self.console_follow=true;self.console_dirty=true;self.console_jump=true;self.output.clear();self.diff.clear();
         self.approvals.clear();self.proposed.clear();self.streamed=false;self.busy=false;
     }
     fn clear_account_context(&mut self){self.context=None;self.mutation_target=None;self.reset_chat();self.chats.clear();self.chat_cursor=None;self.chat_append=false;self.archived.clear();self.archive_cursor=None;self.archive_loaded=false;self.archive_append=false;self.plugins.clear();self.plugin_confirm=None;self.plugin_search.clear();self.mcp_servers.clear();self.integration_status="Not loaded".into();self.quota_windows.clear();self.limits="Unavailable".into();self.models.clear();self.model_pages.clear();self.model_default=None;self.model_cursor=None;self.model_page_count=0;self.model=None;self.effort=None;self.workspace_write=false;self.workspace_network=false;self.network_confirm=false;self.clear_prompt();self.command.clear();self.search.clear();self.cwd=None;self.roots.clear();self.project_id=None;self.project_name.clear();self.project_roots.clear();self.project_edit=None;self.folder_name.clear();self.project.clear();self.pending.retain(|_,(p,_)|!matches!(p,Pending::List|Pending::Archived|Pending::Plugins|Pending::Mcp|Pending::Models|Pending::Limits));}
@@ -305,7 +305,7 @@ impl Space {
             self.workspace_network=false;self.network_confirm=false;
             append(&mut self.transcript,&format!("\nYou\n{prompt}\n\nCodex\n"),MAX_TEXT);
             self.conversation.put(format!("pending-{}",uuid::Uuid::new_v4()),true,prompt.clone());self.follow_chat=true;self.scroll_latest=true;
-            self.clear_prompt();self.sent_prompt=Some(prompt);self.busy=true;self.streamed=false;self.status="Working…".into();self.diff.clear();self.activity.begin();self.console_dirty=true;self.console_follow=true;self.console_jump=true;append(&mut self.output,"\n--- New turn ---\n",MAX_LOG);
+            self.clear_prompt();self.sent_prompt=Some(prompt);self.busy=true;self.streamed=false;self.status="Working…".into();self.diff.clear();self.activity.begin();self.details_dirty=true;self.details_follow=true;self.details_jump=self.activity.expanded;self.console_dirty=true;self.console_follow=true;self.console_jump=true;append(&mut self.output,"\n--- New turn ---\n",MAX_LOG);
         }
     }
     fn save(&mut self) {
@@ -493,7 +493,9 @@ impl Space {
             Message::ScrollConsole(y)=>{if !self.console_jump{self.console_follow=y>=0.97;}},
             Message::LatestConsole=>{self.console_follow=true;self.console_jump=true;},
             Message::CopyConsole=>return iced::clipboard::write(self.output.clone()),
-            Message::ToggleActivity=>self.activity.expanded=!self.activity.expanded,
+            Message::ToggleActivity=>{self.activity.expanded=!self.activity.expanded;if self.activity.expanded{self.details_follow=true;self.details_jump=true;}else{self.details_jump=false;}},
+            Message::ScrollDetails(y)=>{if !self.details_jump{self.details_follow=y>=0.97;}},
+            Message::LatestDetails=>{self.details_follow=true;self.details_jump=true;},
             Message::ScrollChat(y)=>{if !self.scroll_latest{self.follow_chat=y>=0.97;}},
             Message::LatestChat=>{self.follow_chat=true;self.scroll_latest=true;},
             Message::Zoom(step)=>{let current=(self.settings.ui_scale*100.0).round() as i32;self.settings.ui_scale=(if step==0{100}else{(current+step).clamp(50,200)}) as f32/100.0;self.dirty=Some(Instant::now());},
@@ -652,7 +654,7 @@ impl Space {
                     }
                 }
             }
-            Message::Tab(v)=>{self.context=None;self.tab=v;if v==Tab::Chat{self.follow_chat=true;self.scroll_latest=true;}if v==Tab::Terminal{self.console_follow=true;self.console_jump=true;}self.compact_drawer=false;},
+            Message::Tab(v)=>{self.context=None;self.tab=v;if v==Tab::Chat{self.follow_chat=true;self.scroll_latest=true;if self.activity.expanded{self.details_follow=true;self.details_jump=true;}}if v==Tab::Terminal{self.console_follow=true;self.console_jump=true;}self.compact_drawer=false;},
             Message::Command(v)=>self.command=v,
             Message::RunCommand if self.project_ready() && !self.roots.is_empty() && !self.command.trim().is_empty()=>{
                 // No implicit shell, no elevation, no network, no writable roots.
@@ -698,8 +700,10 @@ impl Space {
             _=>{}
         }
         if self.tab==Tab::Terminal&&(self.console_jump||(self.console_follow&&self.console_dirty)){self.console_jump=false;self.console_dirty=false;return iced::widget::scrollable::snap_to(iced::widget::scrollable::Id::new("command-console"),iced::widget::scrollable::RelativeOffset::END);}
-        if self.tab==Tab::Chat&&(self.scroll_latest||(self.follow_chat&&self.conversation.dirty)){self.scroll_latest=false;self.conversation.dirty=false;return iced::widget::scrollable::snap_to(iced::widget::scrollable::Id::new("chat-history"),iced::widget::scrollable::RelativeOffset::END);}
-        Task::none()
+        let mut scroll_tasks=Vec::new();
+        if self.tab==Tab::Chat&&(self.scroll_latest||(self.follow_chat&&self.conversation.dirty)){self.scroll_latest=false;self.conversation.dirty=false;scroll_tasks.push(iced::widget::scrollable::snap_to(iced::widget::scrollable::Id::new("chat-history"),iced::widget::scrollable::RelativeOffset::END));}
+        if self.tab==Tab::Chat&&self.activity.expanded&&(self.details_jump||(self.details_follow&&self.details_dirty)){self.details_jump=false;self.details_dirty=false;scroll_tasks.push(iced::widget::scrollable::snap_to(iced::widget::scrollable::Id::new("activity-details"),iced::widget::scrollable::RelativeOffset::END));}
+        Task::batch(scroll_tasks)
     }
     fn frame(&mut self,v:Value) {
         if let Some(method)=v["method"].as_str() {
@@ -943,6 +947,7 @@ impl Space {
             _=>{}
         }
         if self.thread.is_none() || p["threadId"].as_str()!=self.thread.as_deref(){return;}
+        if matches!(method,"turn/started"|"turn/plan/updated"|"item/started"|"item/completed"|"item/mcpToolCall/progress"|"turn/completed"){self.details_dirty=true;}
         match method {
             "turn/started"=>{self.turn=p["turn"]["id"].as_str().map(str::to_owned);self.busy=true;if self.activity.started.is_none(){self.activity.begin();}self.activity.outcome="Processing".into();}
             "item/agentMessage/delta"=>{append(&mut self.transcript,field(p,"delta"),MAX_TEXT);self.conversation.delta(field(p,"itemId"),field(p,"delta"));self.streamed=true;}
@@ -1302,12 +1307,12 @@ impl Space {
             let mut details=column![].spacing(6);
             if !self.activity.explanation.is_empty(){details=details.push(text(&self.activity.explanation).size(12));}
             for (step,status) in &self.activity.plan{details=details.push(text(format!("{}  {step}",match status.as_str(){"completed"=>"✓","inProgress"=>"▶",_=>"○"})).size(12));}
-            for e in self.activity.entries.iter().rev(){
+            for e in &self.activity.entries{
                 let elapsed=e.elapsed.map(|ms|format!(" · {:.1}s",ms as f64/1000.0)).unwrap_or_default();
                 details=details.push(text(format!("{} · {}{}",e.title,e.state,elapsed)).size(12));
                 if !e.detail.is_empty(){details=details.push(text(&e.detail).size(11));}
             }
-            body=body.push(scrollable(details).height(Length::Fixed(150.0)));
+            body=body.push(row![iced::widget::Space::with_width(Length::Fill),self.btn("Latest").style(self.button_style(2)).on_press(Message::LatestDetails)].spacing(4)).push(scrollable(details).id(iced::widget::scrollable::Id::new("activity-details")).on_scroll(|v|Message::ScrollDetails(v.relative_offset().y)).height(Length::Fixed(150.0)));
         }else if let Some(e)=self.activity.entries.iter().rev().find(|e|e.state=="running").or_else(||self.activity.entries.last()){
             body=body.push(text(format!("{} · {} · {} actions",e.title,e.state,count)).size(11));
             if !e.detail.is_empty(){body=body.push(text(e.detail.lines().next().unwrap_or("").chars().take(150).collect::<String>()).size(11));}

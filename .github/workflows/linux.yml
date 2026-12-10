@@ -46,8 +46,8 @@ jobs:
           compression-level: 0
           if-no-files-found: error
           path: |
-            CodeSpace-0.26.0-x86_64.AppImage
-            CodeSpace-0.26.0-x86_64.AppImage.sha256
+            CodeSpace-0.27.0-x86_64.AppImage
+            CodeSpace-0.27.0-x86_64.AppImage.sha256
 
   publish:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
@@ -66,5 +66,5 @@ jobs:
       - name: Publish preview
         run: |
           cd release
-          sha256sum -c CodeSpace-0.26.0-x86_64.AppImage.sha256
-          gh release create v0.26.0 --target "${{ github.sha }}" --title "CodeSpace 0.26.0 — Live activity and console follow" --prerelease --notes "Live Codex activity, task plan, command details and automatic console scrolling. Linux x86_64; desktop testing required." CodeSpace-0.26.0-x86_64.AppImage CodeSpace-0.26.0-x86_64.AppImage.sha256
+          sha256sum -c CodeSpace-0.27.0-x86_64.AppImage.sha256
+          gh release create v0.27.0 --target "${{ github.sha }}" --title "CodeSpace 0.27.0 — Activity details auto-scroll" --prerelease --notes "Activity details open at the newest action and follow new events; manual scroll pauses follow. Linux x86_64; desktop testing required." CodeSpace-0.27.0-x86_64.AppImage CodeSpace-0.27.0-x86_64.AppImage.sha256

@@ -122,3 +122,7 @@ Workspace writes remain opt-in and limited to validated project roots. The Netwo
 ## Live activity (0.26.0)
 
 Activity is derived from actual app-server item and plan notifications: commands, file paths, tools, search, plan statuses, elapsed time and exit codes. The compact activity panel has expandable details; no private reasoning text is displayed. Console opens at the latest output, follows new output until manually scrolled up, and has Latest and Copy log actions. Existing thread command output is reconstructed when the engine returns historical items. Output remains bounded and is cleared on account/chat changes, not each turn. Manual console execution remains read-only. Desktop scrolling and authenticated event delivery need target-machine testing.
+
+## Activity details scrolling (0.27.0)
+
+The activity list is chronological, with the newest entries at the bottom. Opening Details or returning to Chat with Details expanded requests scrolling to the bottom. New activity follows the bottom unless the user scrolls up; Latest resumes following. Chat and activity scrolling are independent. Desktop verification is still required.
