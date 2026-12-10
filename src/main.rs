@@ -7,6 +7,7 @@ mod appearance;
 mod updates;
 mod prompt_io;
 mod chat_ui;
+mod activity;
 
 use iced::{widget::{button, checkbox, column, container, pick_list, row, scrollable, slider, text, text_input, text_editor, image, stack}, Color, Element, Length, Subscription, Task, Theme};
 use serde_json::{json, Value};
@@ -107,7 +108,7 @@ struct Space {
     models:Vec<Model>, model:Option<Model>, effort:Option<String>,
     chats:Vec<Chat>, chat_cursor:Option<String>, chat_append:bool, thread:Option<String>, turn:Option<String>, busy:bool,
     approvals:VecDeque<Approval>, proposed:HashMap<String,String>,
-    prompt:String, prompt_editor:text_editor::Content, sent_prompt:Option<String>, prompt_epoch:u64,prompt_loading:bool,prompt_notice:String, transcript:String, conversation:chat_ui::Conversation, follow_chat:bool, scroll_latest:bool, output:String, diff:String, streamed:bool,
+    prompt:String, prompt_editor:text_editor::Content, sent_prompt:Option<String>, prompt_epoch:u64,prompt_loading:bool,prompt_notice:String, transcript:String, conversation:chat_ui::Conversation, follow_chat:bool, scroll_latest:bool, activity:activity::Activity, console_follow:bool, console_dirty:bool, console_jump:bool, output:String, diff:String, streamed:bool,
     workspace_write:bool, workspace_network:bool, network_confirm:bool, tab:Tab, command:String, command_busy:bool, dirty:Option<Instant>,
     email:String, workspace_name:String, quota_windows:Vec<(String,f32,String)>, archived:Vec<Chat>, archive_cursor:Option<String>, archive_append:bool, archive_loaded:bool, rename_draft:String, plugins:Vec<chat_ui::Plugin>, plugin_confirm:Option<PluginAction>, plugin_search:String, mcp_servers:Vec<String>, integration_status:String,
     accent_draft:String, base_draft:String,
@@ -127,7 +128,7 @@ impl Default for Space {
         Self {context:None,mutation_target:None,account_verified:false,discovering_accounts:false,adding_account:false,auth_check_at:Instant::now(),login_started:None,device_code:None,auth_notice:String::new(),project_id:None,roots:vec![],project_name:String::new(),project_roots:vec![],project_edit:None,folder_name:String::new(),send_on_start:false,settings, project, cwd:None, session:None, next:1, pending:HashMap::new(), ready:false,
             status:"Start the local Codex engine.".into(), account:"Not connected".into(), auth_url:None, login_id:None, limits:"Unavailable".into(),
             models:vec![],model:None,effort:None,chats:vec![],chat_cursor:None,chat_append:false,thread:None,turn:None,busy:false,
-            approvals:VecDeque::new(),proposed:HashMap::new(),prompt:String::new(),prompt_editor:text_editor::Content::new(),sent_prompt:None,prompt_epoch:0,prompt_loading:false,prompt_notice:String::new(),transcript:String::new(),conversation:chat_ui::Conversation::default(),follow_chat:true,scroll_latest:false,output:String::new(),diff:String::new(),streamed:false,
+            approvals:VecDeque::new(),proposed:HashMap::new(),prompt:String::new(),prompt_editor:text_editor::Content::new(),sent_prompt:None,prompt_epoch:0,prompt_loading:false,prompt_notice:String::new(),transcript:String::new(),conversation:chat_ui::Conversation::default(),follow_chat:true,scroll_latest:false,activity:activity::Activity::default(),console_follow:true,console_dirty:false,console_jump:false,output:String::new(),diff:String::new(),streamed:false,
             workspace_write:false,workspace_network:false,network_confirm:false,tab:Tab::Chat,command:String::new(),command_busy:false,dirty:None,
             email:String::new(),workspace_name:String::new(),quota_windows:vec![],archived:vec![],archive_cursor:None,archive_append:false,archive_loaded:false,rename_draft:String::new(),plugins:vec![],plugin_confirm:None,plugin_search:String::new(),mcp_servers:vec![],integration_status:"Not loaded".into(),
             accent_draft,base_draft,ui_theme,color_target:false,picker_hsv,window_width:1220.0,compact_drawer:false,transcript_limit:history_chunk,section:Section::Appearance,search:String::new(),photo_path:String::new(),photo_handle:None,photo_busy:false,photo_dirty:false,photo_changed:None,picker_busy:false,update_busy:false,update_status:"Checking is enabled by default.".into(),available_update:None,update_installed:false,update_installing:false,model_refresh_at:Instant::now(),model_pages:vec![],model_default:None,model_cursor:None,model_page_count:0 }
@@ -135,7 +136,7 @@ impl Default for Space {
 }
 #[derive(Debug, Clone)]
 enum Message {
-    ScrollChat(f32), LatestChat, CopyBubble(String), Zoom(i32), PluginSearch(String), PluginChoose(PluginAction), PluginConfirm, PluginCancel,
+    ScrollConsole(f32), LatestConsole, CopyConsole, ToggleActivity, ScrollChat(f32), LatestChat, CopyBubble(String), Zoom(i32), PluginSearch(String), PluginChoose(PluginAction), PluginConfirm, PluginCancel,
     Context(ContextTarget), CloseContext, ContextRename, ContextDraft(String), ContextSave, ContextArchive, ContextDelete, ContextConfirm,
     Binary(String), Project(String), Connect, Disconnect, Tick, Refresh, Login, DeviceLogin, CheckLogin, OpenLogin, CancelLogin, Logout,
     UseProject, Recent(String), NewChat, SelectChat(Chat), Model(Model), Effort(String), Write(bool), Network(bool), NetworkConfirm, NetworkCancel,
@@ -231,7 +232,7 @@ impl Space {
         }
     }
     fn reset_chat(&mut self) {
-        self.prompt_epoch=self.prompt_epoch.wrapping_add(1);self.prompt_loading=false;self.prompt_notice.clear();self.send_on_start=false;self.thread=None;self.turn=None;self.transcript_limit=self.settings.history_chunk;self.rename_draft.clear();self.transcript.clear();self.conversation.clear();self.follow_chat=true;self.scroll_latest=true;self.output.clear();self.diff.clear();
+        self.prompt_epoch=self.prompt_epoch.wrapping_add(1);self.prompt_loading=false;self.prompt_notice.clear();self.send_on_start=false;self.thread=None;self.turn=None;self.transcript_limit=self.settings.history_chunk;self.rename_draft.clear();self.transcript.clear();self.conversation.clear();self.follow_chat=true;self.scroll_latest=true;self.activity=activity::Activity::default();self.console_follow=true;self.console_dirty=true;self.console_jump=true;self.output.clear();self.diff.clear();
         self.approvals.clear();self.proposed.clear();self.streamed=false;self.busy=false;
     }
     fn clear_account_context(&mut self){self.context=None;self.mutation_target=None;self.reset_chat();self.chats.clear();self.chat_cursor=None;self.chat_append=false;self.archived.clear();self.archive_cursor=None;self.archive_loaded=false;self.archive_append=false;self.plugins.clear();self.plugin_confirm=None;self.plugin_search.clear();self.mcp_servers.clear();self.integration_status="Not loaded".into();self.quota_windows.clear();self.limits="Unavailable".into();self.models.clear();self.model_pages.clear();self.model_default=None;self.model_cursor=None;self.model_page_count=0;self.model=None;self.effort=None;self.workspace_write=false;self.workspace_network=false;self.network_confirm=false;self.clear_prompt();self.command.clear();self.search.clear();self.cwd=None;self.roots.clear();self.project_id=None;self.project_name.clear();self.project_roots.clear();self.project_edit=None;self.folder_name.clear();self.project.clear();self.pending.retain(|_,(p,_)|!matches!(p,Pending::List|Pending::Archived|Pending::Plugins|Pending::Mcp|Pending::Models|Pending::Limits));}
@@ -304,7 +305,7 @@ impl Space {
             self.workspace_network=false;self.network_confirm=false;
             append(&mut self.transcript,&format!("\nYou\n{prompt}\n\nCodex\n"),MAX_TEXT);
             self.conversation.put(format!("pending-{}",uuid::Uuid::new_v4()),true,prompt.clone());self.follow_chat=true;self.scroll_latest=true;
-            self.clear_prompt();self.sent_prompt=Some(prompt);self.busy=true;self.streamed=false;self.status="Working…".into();self.diff.clear();self.output.clear();
+            self.clear_prompt();self.sent_prompt=Some(prompt);self.busy=true;self.streamed=false;self.status="Working…".into();self.diff.clear();self.activity.begin();self.console_dirty=true;self.console_follow=true;self.console_jump=true;append(&mut self.output,"\n--- New turn ---\n",MAX_LOG);
         }
     }
     fn save(&mut self) {
@@ -489,6 +490,10 @@ impl Space {
             Message::ResetAppearance if !self.photo_busy=>{if let Err(e)=appearance::remove(){self.status=e;return Task::none();}self.settings.background="White".into();self.settings.accent="Red".into();self.settings.opacity=0.96;self.settings.radius=14.0;self.settings.button_radius=12.0;self.settings.input_radius=12.0;self.settings.sidebar_width=248.0;self.settings.ui_scale=1.0;self.settings.chat_size=15.0;self.settings.spacing=12.0;self.settings.borders=true;self.settings.sidebar_visible=true;self.settings.photo_fit="Cover".into();self.settings.font_family="System".into();self.settings.show_status=false;self.settings.panel_color="Auto".into();self.settings.button_padding=9.0;self.settings.border_width=1.0;self.settings.photo_saturation=1.0;self.settings.show_copy=true;self.settings.show_model_picker=true;self.settings.show_console=true;self.accent_draft="#CC2335".into();self.base_draft="#F8F9FB".into();self.settings.blur=0.0;self.settings.dim=0.0;self.settings.low_power=false;self.settings.photo=false;self.photo_handle=None;self.sync_color();self.save();}
             Message::CopyChat=>return iced::clipboard::write(self.conversation.copy()),
             Message::CopyBubble(s)=>return iced::clipboard::write(s),
+            Message::ScrollConsole(y)=>{if !self.console_jump{self.console_follow=y>=0.97;}},
+            Message::LatestConsole=>{self.console_follow=true;self.console_jump=true;},
+            Message::CopyConsole=>return iced::clipboard::write(self.output.clone()),
+            Message::ToggleActivity=>self.activity.expanded=!self.activity.expanded,
             Message::ScrollChat(y)=>{if !self.scroll_latest{self.follow_chat=y>=0.97;}},
             Message::LatestChat=>{self.follow_chat=true;self.scroll_latest=true;},
             Message::Zoom(step)=>{let current=(self.settings.ui_scale*100.0).round() as i32;self.settings.ui_scale=(if step==0{100}else{(current+step).clamp(50,200)}) as f32/100.0;self.dirty=Some(Instant::now());},
@@ -647,14 +652,14 @@ impl Space {
                     }
                 }
             }
-            Message::Tab(v)=>{self.context=None;self.tab=v;if v==Tab::Chat{self.follow_chat=true;self.scroll_latest=true;}self.compact_drawer=false;},
+            Message::Tab(v)=>{self.context=None;self.tab=v;if v==Tab::Chat{self.follow_chat=true;self.scroll_latest=true;}if v==Tab::Terminal{self.console_follow=true;self.console_jump=true;}self.compact_drawer=false;},
             Message::Command(v)=>self.command=v,
             Message::RunCommand if self.project_ready() && !self.roots.is_empty() && !self.command.trim().is_empty()=>{
                 // No implicit shell, no elevation, no network, no writable roots.
                 let argv=self.command.split_whitespace().collect::<Vec<_>>();
                 let params=json!({"command":argv,"cwd":self.cwd,"sandboxPolicy":{"type":"readOnly"},"timeoutMs":15000});
                 if self.rpc(Pending::Command,"command/exec",params) {
-                    self.command_busy=true;self.output.clear();self.status="Running read-only command…".into();
+                    self.command_busy=true;self.console_follow=true;self.console_dirty=true;self.console_jump=true;append(&mut self.output,&format!("\n$ {}\n",self.command),MAX_LOG);self.status="Running read-only command…".into();
                 }
             }
             Message::Opacity(v)=>{self.settings.opacity=v;self.dirty=Some(Instant::now());}
@@ -692,6 +697,7 @@ impl Space {
             }
             _=>{}
         }
+        if self.tab==Tab::Terminal&&(self.console_jump||(self.console_follow&&self.console_dirty)){self.console_jump=false;self.console_dirty=false;return iced::widget::scrollable::snap_to(iced::widget::scrollable::Id::new("command-console"),iced::widget::scrollable::RelativeOffset::END);}
         if self.tab==Tab::Chat&&(self.scroll_latest||(self.follow_chat&&self.conversation.dirty)){self.scroll_latest=false;self.conversation.dirty=false;return iced::widget::scrollable::snap_to(iced::widget::scrollable::Id::new("chat-history"),iced::widget::scrollable::RelativeOffset::END);}
         Task::none()
     }
@@ -708,8 +714,8 @@ impl Space {
                 Pending::Init=>self.disconnect(),
                 Pending::Login|Pending::CancelLogin=>{self.finish_login();self.auth_notice="Sign-in request failed. Try again or use the official device-code option if enabled for your account.".into();},
                 Pending::Account=>{self.auth_notice="Account verification failed. Use Check login to retry.".into();},
-                Pending::New|Pending::Resume|Pending::History|Pending::Turn=>{self.busy=false;self.turn=None;self.send_on_start=false;if pending==Pending::Turn{self.conversation.reject_pending();self.restore_failed_prompt();}if matches!(pending,Pending::New|Pending::Turn){self.prompt_notice=format!("Codex rejected the request: {}",field(e,"message"));}},
-                Pending::Command=>self.command_busy=false,
+                Pending::New|Pending::Resume|Pending::History|Pending::Turn=>{self.busy=false;self.turn=None;self.send_on_start=false;if pending==Pending::Turn{self.activity.finish("Request failed");self.conversation.reject_pending();self.restore_failed_prompt();}if matches!(pending,Pending::New|Pending::Turn){self.prompt_notice=format!("Codex rejected the request: {}",field(e,"message"));}},
+                Pending::Command=>{self.command_busy=false;self.console_dirty=true;append(&mut self.output,&format!("\nCommand failed: {}\n",field(e,"message")),MAX_LOG);},
                 Pending::Limits=>{self.limits="Not available for this account or engine.".into();self.quota_windows.clear();},
                 Pending::Plugins|Pending::PluginChange|Pending::Mcp=>self.integration_status=format!("Unavailable: {}",field(e,"message")),
                 _=>{}
@@ -838,7 +844,7 @@ impl Space {
             }
             Pending::New|Pending::Resume=>{
                 self.thread=r["thread"]["id"].as_str().map(str::to_owned);self.busy=false;
-                self.transcript=history(&r["thread"]);self.conversation.clear();self.conversation.turns(&r["thread"]["turns"],false);self.follow_chat=true;self.scroll_latest=true;
+                self.transcript=history(&r["thread"]);self.conversation.clear();self.conversation.turns(&r["thread"]["turns"],false);if pending==Pending::Resume{self.activity.history(&r["thread"]["turns"],false);self.restore_console(&r["thread"]["turns"],false);}self.follow_chat=true;self.scroll_latest=true;
                 self.status=if self.thread.is_some() {"Chat ready.".into()} else {"No thread ID returned.".into()};
                 if pending==Pending::Resume && self.transcript.is_empty() {
                     if let Some(id)=self.thread.clone(){self.busy=self.rpc(Pending::History,"thread/turns/list",json!({"threadId":id,"limit":50,"sortDirection":"desc","itemsView":"full"}));}
@@ -847,14 +853,14 @@ impl Space {
                 self.list();
             }
             Pending::History=>{
-                self.busy=false;self.conversation.turns(&r["data"],true);self.follow_chat=true;self.scroll_latest=true;
+                self.busy=false;self.conversation.turns(&r["data"],true);self.activity.history(&r["data"],true);self.restore_console(&r["data"],true);self.follow_chat=true;self.scroll_latest=true;
                 if let Some(turns)=r["data"].as_array(){ for turn in turns.iter().rev(){if let Some(items)=turn["items"].as_array(){for item in items {append(&mut self.transcript,&item_text(item),MAX_TEXT);}}}}
             }
             Pending::Turn=>{self.sent_prompt=None;if self.busy {self.turn=r["turn"]["id"].as_str().map(str::to_owned);}}
             Pending::Stop=>self.status="Interrupt requested.".into(),
             Pending::Command=>{
                 self.command_busy=false;
-                self.output.clear();append(&mut self.output,&format!("Exit: {}\n\n",r["exitCode"]),MAX_LOG);
+                self.console_dirty=true;append(&mut self.output,&format!("Exit: {}\n\n",r["exitCode"]),MAX_LOG);
                 append(&mut self.output,field(r,"stdout"),MAX_LOG);append(&mut self.output,field(r,"stderr"),MAX_LOG);
                 self.status="Command finished.".into();
             }
@@ -903,6 +909,19 @@ impl Space {
             _=>{self.send_raw(codex::deny_unknown(id));}
         }
     }
+    fn restore_console(&mut self,turns:&Value,reverse:bool){
+        if let Some(a)=turns.as_array(){
+            let iter:Box<dyn Iterator<Item=&Value>>=if reverse{Box::new(a.iter().rev())}else{Box::new(a.iter())};
+            for t in iter{if let Some(items)=t["items"].as_array(){for item in items{
+                if field(item,"type")=="commandExecution"{
+                    append(&mut self.output,&format!("\n$ {}\n",field(item,"command")),MAX_LOG);
+                    append(&mut self.output,field(item,"aggregatedOutput"),MAX_LOG);
+                    if let Some(code)=item["exitCode"].as_i64(){append(&mut self.output,&format!("\nExit: {code}\n"),MAX_LOG);}
+                }
+            }}}
+        }
+        self.console_dirty=true;self.console_jump=true;
+    }
     fn notify(&mut self,method:&str,p:&Value) {
         match method {
             "account/login/completed"=>{
@@ -925,26 +944,29 @@ impl Space {
         }
         if self.thread.is_none() || p["threadId"].as_str()!=self.thread.as_deref(){return;}
         match method {
-            "turn/started"=>{self.turn=p["turn"]["id"].as_str().map(str::to_owned);self.busy=true;}
+            "turn/started"=>{self.turn=p["turn"]["id"].as_str().map(str::to_owned);self.busy=true;if self.activity.started.is_none(){self.activity.begin();}self.activity.outcome="Processing".into();}
             "item/agentMessage/delta"=>{append(&mut self.transcript,field(p,"delta"),MAX_TEXT);self.conversation.delta(field(p,"itemId"),field(p,"delta"));self.streamed=true;}
-            "item/commandExecution/outputDelta"=>append(&mut self.output,field(p,"delta"),MAX_LOG),
+            "item/commandExecution/outputDelta"=>{append(&mut self.output,field(p,"delta"),MAX_LOG);self.console_dirty=true;},
+            "turn/plan/updated"=>self.activity.update_plan(p),
+            "item/mcpToolCall/progress"=>self.activity.progress(field(p,"itemId"),field(p,"message")),
             "turn/diff/updated"=>{self.diff.clear();append(&mut self.diff,field(p,"diff"),MAX_LOG);}
             "item/started"=>{
-                let item=&p["item"];
+                let item=&p["item"];self.activity.item(item,false);
                 if field(item,"type")=="agentMessage" { self.streamed=false; }
                 if field(item,"type")=="fileChange" {
                     let changes=item["changes"].to_string();
                     if changes.len()<=12_000 && self.proposed.len()<64 {self.proposed.insert(field(item,"id").into(),changes);}
                 }
                 if field(item,"type")=="commandExecution" {
-                    append(&mut self.output,&format!("\n$ {}\n",field(item,"command")),MAX_LOG);
+                    append(&mut self.output,&format!("\n$ {}\n",field(item,"command")),MAX_LOG);self.console_dirty=true;
                 }
             }
             "item/completed"=>{
-                let item=&p["item"];self.conversation.item(item);
+                let item=&p["item"];self.conversation.item(item);self.activity.item(item,true);
                 match field(item,"type") {
                     "agentMessage" if !self.streamed=>append(&mut self.transcript,field(item,"text"),MAX_TEXT),
                     "agentMessage"=>append(&mut self.transcript,"\n",MAX_TEXT),
+                    "commandExecution"=>{if let Some(code)=item["exitCode"].as_i64(){append(&mut self.output,&format!("\n[Exit: {code}]\n"),MAX_LOG);self.console_dirty=true;}},
                     "fileChange"=>{
                         self.proposed.remove(field(item,"id"));
                         if self.diff.is_empty(){append(&mut self.diff,&item["changes"].to_string(),MAX_LOG);}
@@ -954,7 +976,7 @@ impl Space {
             }
             "turn/completed"=>{
                 self.turn=None;self.busy=false;self.approvals.clear();self.proposed.clear();
-                self.status=format!("Turn: {}",field(&p["turn"],"status"));
+                self.activity.finish(field(&p["turn"],"status"));self.status=format!("Turn: {}",field(&p["turn"],"status"));
                 if let Some(e)=p["turn"]["error"]["message"].as_str(){self.status=format!("{} — {e}",self.status);}
                 self.list();
             }
@@ -1160,6 +1182,7 @@ impl Space {
                 body.push(refresh).push(text("Limits are supplied by Codex; unavailable values are not estimated.").size(12)).into()
             }
             Section::Models=>{
+                if self.account_verified&&(self.busy||!self.activity.entries.is_empty()||!self.activity.plan.is_empty()){center=center.push(self.activity_view());}
                 let efforts=self.model.as_ref().map(|m|m.efforts.clone()).unwrap_or_default();
                 let mut refresh=self.btn("Refresh models");if self.ready&&!self.busy{refresh=refresh.on_press(Message::Refresh);}
                 let mut body=column![text("Models & reasoning").size(26),checkbox("Refresh models every 5 minutes while connected",self.settings.auto_refresh_models).on_toggle(Message::AutoRefreshModels),text("Default model").size(14),self.pick(self.models.clone(),self.model.clone(),Message::Model).placeholder("Engine default").width(Length::Fill),text("Reasoning effort").size(14),self.pick(efforts,self.effort.clone(),Message::Effort).placeholder("Default").width(Length::Fill),refresh,text(format!("{} models reported by the engine",self.models.len())).size(13)].spacing(12);
@@ -1270,6 +1293,28 @@ impl Space {
         }
         body.into()
     }
+    fn activity_view(&self)->Element<'_,Message>{
+        let active=self.busy||self.command_busy;
+        let title=if !self.approvals.is_empty(){"Waiting for approval".into()}else if self.command_busy{"Running console command".into()}else if self.activity.outcome.is_empty(){"Waiting for Codex".into()}else{self.activity.outcome.clone()};
+        let time=self.activity.started.map(|t|{let s=t.elapsed().as_secs();format!(" · {}m {:02}s",s/60,s%60)}).unwrap_or_default();
+        let count=self.activity.entries.len();
+        let mut body=column![row![text(format!("{}{}",if active{title}else{"Activity".into()},time)).size(14).width(Length::Fill),self.btn(if self.activity.expanded{"Hide details"}else{"Details"}).style(self.button_style(2)).on_press(Message::ToggleActivity),self.btn("Console").style(self.button_style(2)).on_press(Message::Tab(Tab::Terminal))].spacing(5).wrap()].spacing(6);
+        if self.activity.expanded{
+            let mut details=column![].spacing(6);
+            if !self.activity.explanation.is_empty(){details=details.push(text(&self.activity.explanation).size(12));}
+            for (step,status) in &self.activity.plan{details=details.push(text(format!("{}  {step}",match status.as_str(){"completed"=>"✓","inProgress"=>"▶",_=>"○"})).size(12));}
+            for e in self.activity.entries.iter().rev(){
+                let elapsed=e.elapsed.map(|ms|format!(" · {:.1}s",ms as f64/1000.0)).unwrap_or_default();
+                details=details.push(text(format!("{} · {}{}",e.title,e.state,elapsed)).size(12));
+                if !e.detail.is_empty(){details=details.push(text(&e.detail).size(11));}
+            }
+            body=body.push(scrollable(details).height(Length::Fixed(150.0)));
+        }else if let Some(e)=self.activity.entries.iter().rev().find(|e|e.state=="running").or_else(||self.activity.entries.last()){
+            body=body.push(text(format!("{} · {} · {} actions",e.title,e.state,count)).size(11));
+            if !e.detail.is_empty(){body=body.push(text(e.detail.lines().next().unwrap_or("").chars().take(150).collect::<String>()).size(11));}
+        }
+        self.panel(body,Length::Fill).into()
+    }
     fn view(&self)->Element<'_,Message> {
         if self.update_installing{return container(column![text("Updating CodeSpace").size(28),text(&self.update_status).size(15),text("The window will restart automatically after verification.").size(13)].spacing(14)).center_x(Length::Fill).center_y(Length::Fill).into();}
         let mut new_chat=self.btn("+ New chat").padding(12).width(Length::Fill);if self.project_switch_allowed(){new_chat=new_chat.on_press(Message::NewChat);}
@@ -1300,7 +1345,7 @@ impl Space {
         let sidebar=self.panel(sidebar,if compact{Length::Fill}else{Length::Fixed(self.settings.sidebar_width)}).height(Length::Fill);
         let mut tabs=row![self.btn("☰").style(self.button_style(2)).on_press(Message::ToggleSidebar)].spacing(6);
         if self.tab==Tab::Settings {tabs=tabs.push(self.btn("Back to chat").style(self.button_style(1)).on_press(Message::Tab(Tab::Chat)));}
-        else {tabs=tabs.push(self.nav("Chat",Tab::Chat)).push(self.nav("Projects",Tab::Projects));if !self.roots.is_empty(){tabs=tabs.push(self.nav("Changes",Tab::Changes));}if self.settings.show_console&&!self.roots.is_empty(){tabs=tabs.push(self.nav("Console",Tab::Terminal));}}
+        else {tabs=tabs.push(self.nav("Chat",Tab::Chat)).push(self.nav("Projects",Tab::Projects));if !self.roots.is_empty(){tabs=tabs.push(self.nav("Changes",Tab::Changes));}if self.settings.show_console{tabs=tabs.push(self.nav("Console",Tab::Terminal));}}
         tabs=tabs.push(self.btn("−").style(self.button_style(2)).on_press(Message::Zoom(-10))).push(self.btn(text(format!("{:.0}%",self.settings.ui_scale*100.0))).style(self.button_style(2)).on_press(Message::Zoom(0))).push(self.btn("+").style(self.button_style(2)).on_press(Message::Zoom(10)));
         let mut center=column![tabs.wrap()].spacing(self.settings.spacing).width(Length::Fill).height(Length::Fill);
         let quiet=matches!(self.status.as_str(),"Engine connected."|"Chat ready."|"Turn: completed"|"Project selected. Start or resume a chat."|"Start the local Codex engine.");
@@ -1374,7 +1419,7 @@ impl Space {
             Tab::Terminal=>{
                 let body=if self.output.is_empty(){"Command output appears here."}else{&self.output};
                 let mut run=self.btn("Run");if self.project_ready()&&!self.roots.is_empty()&&!self.command.trim().is_empty(){run=run.on_press(Message::RunCommand);}
-                center=center.push(self.panel(column![text("Command console").size(24),text("Read-only sandbox · no interactive shell · 15 s timeout").size(13),scrollable(text(body).font(iced::Font::MONOSPACE).size(13)).height(Length::Fill),row![self.input("Command and arguments",&self.command).on_input(Message::Command).on_submit(Message::RunCommand).padding(10).width(Length::Fill),run].spacing(8)].spacing(12),Length::Fill).height(Length::Fill));
+                center=center.push(self.panel(column![row![text("Command console").size(24).width(Length::Fill),self.btn("Latest").style(self.button_style(1)).on_press(Message::LatestConsole),self.btn("Copy log").style(self.button_style(2)).on_press(Message::CopyConsole)].spacing(6).wrap(),text("Codex output · manual commands: read-only sandbox, 15 s timeout").size(13),scrollable(text(body).font(iced::Font::MONOSPACE).size(13)).id(iced::widget::scrollable::Id::new("command-console")).on_scroll(|v|Message::ScrollConsole(v.relative_offset().y)).height(Length::Fill),row![self.input("Command and arguments",&self.command).on_input(Message::Command).on_submit(Message::RunCommand).padding(10).width(Length::Fill),run].spacing(8)].spacing(12),Length::Fill).height(Length::Fill));
             }
             Tab::Settings=>center=center.push(self.settings_view()),
         }

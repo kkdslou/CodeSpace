@@ -118,3 +118,7 @@ Permission review can grant explicit project-scoped filesystem paths for the cur
 ## Scoped network permissions (0.25.0)
 
 Workspace writes remain opt-in and limited to validated project roots. The Network access for next request control requires a second explicit confirmation and applies to the next submitted turn only. Subsequent turns explicitly specify networkAccess=false unless newly confirmed. Switching accounts or projects and disabling writes clears the option. No OS elevation, unrestricted filesystem access, permanent network grant, or platform policy override is introduced. Network access can transmit readable data, so use trusted projects and sources. System package installation remains a separate user-controlled action.
+
+## Live activity (0.26.0)
+
+Activity is derived from actual app-server item and plan notifications: commands, file paths, tools, search, plan statuses, elapsed time and exit codes. The compact activity panel has expandable details; no private reasoning text is displayed. Console opens at the latest output, follows new output until manually scrolled up, and has Latest and Copy log actions. Existing thread command output is reconstructed when the engine returns historical items. Output remains bounded and is cleared on account/chat changes, not each turn. Manual console execution remains read-only. Desktop scrolling and authenticated event delivery need target-machine testing.
