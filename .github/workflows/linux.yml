@@ -46,8 +46,8 @@ jobs:
           compression-level: 0
           if-no-files-found: error
           path: |
-            CodeSpace-0.14.0-x86_64.AppImage
-            CodeSpace-0.14.0-x86_64.AppImage.sha256
+            CodeSpace-0.15.0-x86_64.AppImage
+            CodeSpace-0.15.0-x86_64.AppImage.sha256
 
   publish:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
@@ -66,5 +66,5 @@ jobs:
       - name: Publish preview
         run: |
           cd release
-          sha256sum -c CodeSpace-0.14.0-x86_64.AppImage.sha256
-          gh release create v0.14.0 --target "${{ github.sha }}" --title "CodeSpace 0.14.0 — Updater restart fix" --prerelease --notes "In-place AppImage updates, private rollback copy and automatic restart. Linux x86_64; desktop testing required." CodeSpace-0.14.0-x86_64.AppImage CodeSpace-0.14.0-x86_64.AppImage.sha256
+          sha256sum -c CodeSpace-0.15.0-x86_64.AppImage.sha256
+          gh release create v0.15.0 --target "${{ github.sha }}" --title "CodeSpace 0.15.0 — Verified account selector" --prerelease --notes "Account identities from Codex, add-account flow and isolated saved sessions. Linux x86_64; desktop testing required." CodeSpace-0.15.0-x86_64.AppImage CodeSpace-0.15.0-x86_64.AppImage.sha256

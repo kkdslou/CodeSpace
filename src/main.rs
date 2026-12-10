@@ -85,6 +85,7 @@ impl std::fmt::Display for Section {
 enum Pending { Init, Account, Login, CancelLogin, Logout, Models, Limits, List, New, Resume, History, Turn, Stop, Command, Archived, ArchiveChat, RestoreChat, RenameChat, Plugins, Mcp }
 struct Approval { id:Value, description:String, allow:bool }
 struct Space {
+    account_verified:bool, discovering_accounts:bool, adding_account:bool,
     settings:Settings, project:String, cwd:Option<String>, session:Option<codex::Session>,
     next:u64, pending:HashMap<u64,(Pending,Instant)>, ready:bool, status:String,
     account:String, auth_url:Option<String>, login_id:Option<String>, limits:String,
@@ -108,7 +109,7 @@ impl Default for Space {
         let ui_theme=appearance::theme(&settings);
         let picker_hsv=appearance::hsv(appearance::accent(&settings.accent));
         let history_chunk=settings.history_chunk;
-        Self {settings, project, cwd:None, session:None, next:1, pending:HashMap::new(), ready:false,
+        Self {account_verified:false,discovering_accounts:false,adding_account:false,settings, project, cwd:None, session:None, next:1, pending:HashMap::new(), ready:false,
             status:"Start the local Codex engine.".into(), account:"Not connected".into(), auth_url:None, login_id:None, limits:"Unavailable".into(),
             models:vec![],model:None,effort:None,chats:vec![],thread:None,turn:None,busy:false,
             approvals:VecDeque::new(),proposed:HashMap::new(),prompt:String::new(),transcript:String::new(),output:String::new(),diff:String::new(),streamed:false,
@@ -126,7 +127,7 @@ enum Message {
     ButtonRadius(f32), InputRadius(f32), SidebarWidth(f32), UiScale(f32), ChatSize(f32), Spacing(f32), Borders(bool), SidebarVisible(bool), PhotoFit(String), FontFamily(String), ShowStatus(bool), AccentDraft(String), BaseDraft(String), ApplyAccent, ApplyBase,
     RestoreProject(bool), ShowEmail(bool), HistoryChunk(String), IdlePoll(String), LoadArchive(bool), ArchiveCurrent, RestoreChat(String), RenameDraft(String), RenameCurrent, RefreshPlugins, RefreshMcp, OpenConfig, ClearRecent, CopyDiagnostics,
     PanelColor(String), ButtonPadding(f32), BorderWidth(f32), PhotoSaturation(f32), RememberProjects(bool), ShowCopy(bool), ShowModelPicker(bool), ShowConsole(bool), Preset(String),
-    SelectProfile(usize), SwitchMode(bool), OpenChatGPT,
+    SelectProfile(usize), AddAccount, DiscoverAccounts, AccountsDiscovered(Vec<(usize,Result<Option<profiles::Identity>,String>)>), SwitchMode(bool), OpenChatGPT,
     Resize(f32), ToggleSidebar, ColorTarget(bool), ColorChannel(usize,f32), MoreHistory,
     Startup, Section(Section), Search(String), Background(String), PhotoPath(String), Pick(bool), Picked(bool,Result<Option<String>,String>), ImportPhoto, Imported(Result<(),String>), PhotoRendered(Result<image::Handle,String>), Blur(f32), Dim(f32), RemovePhoto, AutoConnect(bool), ResetAppearance, CopyChat, OpenFolder, CheckUpdates, UpdateResult(Result<Option<updates::Release>,String>), InstallUpdate, InstalledUpdate(Result<String,String>), RestartUpdated, AutoCheckUpdates(bool), AutoInstallUpdates(bool), PreviewUpdates(bool), AutoRefreshModels(bool), ModelRefresh, UpdateTimer, OpenReleases,
 }
@@ -166,11 +167,13 @@ impl Space {
         self.rpc(Pending::Models,"model/list",json!({"limit":100,"includeHidden":false}));
     }
     fn refresh(&mut self) {
+        self.pending.retain(|_,(p,_)|*p!=Pending::Account);
         self.rpc(Pending::Account,"account/read",json!({"refreshToken":false}));
         self.refresh_models();
         self.rpc(Pending::Limits,"account/rateLimits/read",json!({}));
     }
     fn list(&mut self) {
+        if !self.account_verified{return;}
         if let Some(cwd)=self.cwd.clone() {
             self.rpc(Pending::List,"thread/list",json!({"limit":60,"cwd":cwd,"currentAccountOnly":true,"sourceKinds":["cli","vscode","appServer"]}));
         }
@@ -180,7 +183,7 @@ impl Space {
         self.approvals.clear();self.proposed.clear();self.streamed=false;self.busy=false;
     }
     fn disconnect(&mut self) {
-        self.workspace_write=false;self.reset_chat();self.chats.clear();self.session=None;self.ready=false;self.pending.clear();self.auth_url=None;self.login_id=None;
+        self.account_verified=false;self.workspace_write=false;self.reset_chat();self.chats.clear();self.session=None;self.ready=false;self.pending.clear();self.auth_url=None;self.login_id=None;
         self.busy=false;self.command_busy=false;self.turn=None;self.thread=None;self.approvals.clear();
         self.account="Disconnected".into();self.email.clear();self.workspace_name.clear();self.quota_windows.clear();self.archived.clear();self.archive_cursor=None;self.archive_loaded=false;self.plugins.clear();self.mcp_servers.clear();self.integration_status="Not loaded".into();self.limits="Unavailable".into();self.models.clear();self.model=None;self.effort=None;
     }
@@ -190,9 +193,9 @@ impl Space {
         } else {json!({"type":"readOnly"})}
     }
     fn chat_mutation_pending(&self)->bool{self.pending.values().any(|(p,_)|matches!(p,Pending::ArchiveChat|Pending::RestoreChat|Pending::RenameChat|Pending::Logout))}
-    fn switch_allowed(&self)->bool{!self.busy&&!self.command_busy&&!self.update_installing&&!self.picker_busy&&self.login_id.is_none()&&!self.pending.values().any(|(p,_)|matches!(p,Pending::Login|Pending::CancelLogin|Pending::Logout|Pending::ArchiveChat|Pending::RestoreChat|Pending::RenameChat))}
+    fn switch_allowed(&self)->bool{!self.discovering_accounts&&!self.busy&&!self.command_busy&&!self.update_installing&&!self.picker_busy&&self.login_id.is_none()&&!self.pending.values().any(|(p,_)|matches!(p,Pending::Login|Pending::CancelLogin|Pending::Logout|Pending::ArchiveChat|Pending::RestoreChat|Pending::RenameChat))}
     fn can_install(&self)->bool{self.switch_allowed()&&!self.photo_busy&&!self.update_busy&&!self.update_installed&&self.prompt.trim().is_empty()&&self.auth_url.is_none()&&self.approvals.is_empty()}
-    fn project_ready(&self)->bool { self.ready && !self.settings.web_mode && !self.update_installing && self.cwd.is_some() && !self.busy && !self.command_busy && !self.chat_mutation_pending() }
+    fn project_ready(&self)->bool { self.ready && self.account_verified && !self.settings.web_mode && !self.update_installing && self.cwd.is_some() && !self.busy && !self.command_busy && !self.chat_mutation_pending() }
     fn save(&mut self) {
         self.dirty=None;
         if let Err(e)=self.settings.save() {self.status=format!("Settings save failed: {e}");}
@@ -227,7 +230,7 @@ impl Space {
             Message::ShowEmail(v)=>{self.settings.show_email=v;self.save();}
             Message::HistoryChunk(v)=>{if let Ok(n)=v.parse::<usize>(){self.settings.history_chunk=n.clamp(8000,64000);self.transcript_limit=self.settings.history_chunk;self.save();}}
             Message::IdlePoll(v)=>{if let Ok(n)=v.parse::<u64>(){self.settings.idle_poll_ms=n.clamp(250,1500);self.save();}}
-            Message::LoadArchive(more) if self.ready&&!self.pending.values().any(|(p,_)|*p==Pending::Archived)=>{
+            Message::LoadArchive(more) if self.ready&&self.account_verified&&!self.pending.values().any(|(p,_)|*p==Pending::Archived)=>{
                 if !more||self.archive_cursor.is_some(){
                     let cursor=if more{self.archive_cursor.clone()}else{None};
                     self.archive_append=more;
@@ -244,26 +247,49 @@ impl Space {
             Message::RenameCurrent if self.project_ready()&&!self.pending.values().any(|(p,_)|*p==Pending::RenameChat)=>{
                 if let Some(id)=self.thread.clone(){let name=self.rename_draft.trim().chars().take(120).collect::<String>();if !name.is_empty(){self.rpc(Pending::RenameChat,"thread/name/set",json!({"threadId":id,"name":name}));}}
             }
-            Message::RefreshPlugins if self.ready&&!self.busy&&!self.pending.values().any(|(p,_)|*p==Pending::Plugins)=>{
+            Message::RefreshPlugins if self.ready&&self.account_verified&&!self.busy&&!self.pending.values().any(|(p,_)|*p==Pending::Plugins)=>{
                 self.integration_status="Loading installed plugins…".into();
                 self.rpc(Pending::Plugins,"plugin/installed",json!({"cwds":self.cwd.as_ref().map(|p|vec![p])}));
             }
-            Message::RefreshMcp if self.ready&&!self.busy&&!self.pending.values().any(|(p,_)|*p==Pending::Mcp)=>{
+            Message::RefreshMcp if self.ready&&self.account_verified&&!self.busy&&!self.pending.values().any(|(p,_)|*p==Pending::Mcp)=>{
                 self.integration_status="Loading MCP servers…".into();
                 self.rpc(Pending::Mcp,"mcpServerStatus/list",json!({"limit":40,"detail":"toolsAndAuthOnly","threadId":self.thread}));
             }
             Message::OpenConfig=>{if let Some(path)=settings::file().and_then(|p|p.parent().map(|p|p.to_path_buf())){if let Err(e)=std::fs::create_dir_all(&path){self.status=e.to_string();}else{open_external(&path.to_string_lossy(),&mut self.status);}}}
             Message::ClearRecent=>{self.settings.recent.clear();self.save();self.status="Recent project list cleared.".into();}
             Message::CopyDiagnostics=>return iced::clipboard::write(format!("CodeSpace {}\nOS: {}\nArchitecture: {}\nEngine: {}\nTheme: {}\nModels available: {}\nLow power: {}\nWindow width: {:.0}",env!("CARGO_PKG_VERSION"),std::env::consts::OS,std::env::consts::ARCH,if self.ready{"connected"}else{"disconnected"},self.settings.background,self.models.len(),self.settings.low_power,self.window_width)),
-            Message::SelectProfile(index) if index<profiles::COUNT&&index!=self.settings.active_profile&&self.switch_allowed()=>{
+            Message::DiscoverAccounts if !self.discovering_accounts&&self.switch_allowed()&&!self.settings.web_mode=>{
+                let indices=(0..profiles::COUNT).filter(|i|*i!=self.settings.active_profile&&profiles::existing(*i)).collect::<Vec<_>>();
+                if indices.is_empty(){return Task::none();}
+                self.discovering_accounts=true;let binary=self.settings.binary.clone();
+                return Task::perform(async move{tokio::task::spawn_blocking(move||indices.into_iter().map(|i|(i,profiles::probe(binary.clone(),i))).collect::<Vec<_>>()).await.unwrap_or_default()},Message::AccountsDiscovered);
+            }
+            Message::AccountsDiscovered(results)=>{
+                self.discovering_accounts=false;
+                for (i,result) in results{if i<profiles::COUNT&&i!=self.settings.active_profile{if let Ok(identity)=result{self.settings.identities[i]=identity;}}}
+                self.save();
+            }
+            Message::AddAccount if self.switch_allowed()&&self.prompt.trim().is_empty()&&!self.settings.web_mode=>{
+                let index=if self.settings.identities[self.settings.active_profile].is_none()&&!self.account_verified{Some(self.settings.active_profile)}else{(0..profiles::COUNT).find(|i|self.settings.identities[*i].is_none()&&*i!=self.settings.active_profile)};
+                if let Some(index)=index{
+                    if let Err(e)=profiles::home(index){self.status=format!("Cannot prepare account: {e}");return Task::none();}
+                    if index!=self.settings.active_profile{
+                        self.disconnect();self.prompt.clear();self.command.clear();self.search.clear();self.cwd=None;self.model_pages.clear();self.model_default=None;self.model_cursor=None;
+                        self.settings.switch_profile(index);self.project=if self.settings.restore_project{self.settings.recent.first().cloned().unwrap_or_default()}else{String::new()};self.save();
+                    }
+                    self.adding_account=true;self.section=Section::Account;self.tab=Tab::Settings;self.compact_drawer=false;
+                    if self.ready{if self.account_verified{self.adding_account=false;}else{return Task::done(Message::Login);}}else{return Task::done(Message::Connect);}
+                }
+            }
+            Message::SelectProfile(index) if index<profiles::COUNT&&index!=self.settings.active_profile&&self.settings.identities[index].is_some()&&self.switch_allowed()&&self.prompt.trim().is_empty()=>{
                 if let Err(e)=profiles::home(index){self.status=format!("Cannot prepare profile: {e}");return Task::none();}
                 self.disconnect();self.prompt.clear();self.command.clear();self.search.clear();self.cwd=None;self.model_pages.clear();self.model_default=None;self.model_cursor=None;
-                self.settings.switch_profile(index);self.project=if self.settings.restore_project{self.settings.recent.first().cloned().unwrap_or_default()}else{String::new()};self.save();self.status=format!("{} selected. Sign in if needed.",profiles::label(index));
+                self.adding_account=false;self.settings.switch_profile(index);self.project=if self.settings.restore_project{self.settings.recent.first().cloned().unwrap_or_default()}else{String::new()};self.save();self.status="Connecting to selected account…".into();
                 if !self.settings.web_mode{return Task::done(Message::Connect);}
             }
             Message::SwitchMode(web) if self.switch_allowed()=>{if self.settings.web_mode!=web{self.disconnect();self.prompt.clear();self.command.clear();self.settings.web_mode=web;self.tab=Tab::Chat;self.compact_drawer=false;self.save();self.status=if web{"ChatGPT opens in your browser.".into()}else{"Connecting to Codex…".into()};if !web{return Task::done(Message::Connect);}}}
             Message::OpenChatGPT=>open_external("https://chatgpt.com/",&mut self.status),
-            Message::Startup=>{let mut tasks=vec![];if self.settings.auto_check_updates{tasks.push(Task::done(Message::CheckUpdates));}if self.settings.auto_connect&&!self.settings.web_mode{tasks.push(Task::done(Message::Connect));}if self.settings.photo&&!self.settings.low_power{tasks.push(self.render_photo());}return Task::batch(tasks);}
+            Message::Startup=>{let mut tasks=vec![];if self.settings.auto_check_updates{tasks.push(Task::done(Message::CheckUpdates));}if self.settings.auto_connect&&!self.settings.web_mode{tasks.push(Task::done(Message::Connect));}if !self.settings.web_mode{tasks.push(Task::done(Message::DiscoverAccounts));}if self.settings.photo&&!self.settings.low_power{tasks.push(self.render_photo());}return Task::batch(tasks);}
             Message::ButtonRadius(v)=>{self.settings.button_radius=v;self.dirty=Some(Instant::now());}
             Message::InputRadius(v)=>{self.settings.input_radius=v;self.dirty=Some(Instant::now());}
             Message::SidebarWidth(v)=>{self.settings.sidebar_width=v;self.dirty=Some(Instant::now());}
@@ -322,11 +348,11 @@ impl Space {
                 let home=match profiles::home(self.settings.active_profile){Ok(h)=>h,Err(e)=>{self.status=format!("Cannot prepare profile: {e}");return Task::none();}};
                 self.session=Some(codex::Session::start(self.settings.binary.clone(),home));
                 self.status="Connecting…".into();
-                self.rpc(Pending::Init,"initialize",json!({"clientInfo":{"name":"codespace","title":"CodeSpace","version":"0.14.0"}}));
+                self.rpc(Pending::Init,"initialize",json!({"clientInfo":{"name":"codespace","title":"CodeSpace","version":"0.15.0"}}));
             }
             Message::Disconnect=>{self.disconnect();self.status="Disconnected.".into();}
             Message::Refresh if self.ready && !self.busy=>{self.refresh();self.list();}
-            Message::Login if self.ready && !self.busy && !self.command_busy && self.login_id.is_none() && !self.pending.values().any(|(p,_)|*p==Pending::Login)=>{
+            Message::Login if self.ready && !self.account_verified && !self.discovering_accounts && !self.busy && !self.command_busy && self.login_id.is_none() && !self.pending.values().any(|(p,_)|*p==Pending::Login)=>{
                 self.rpc(Pending::Login,"account/login/start",json!({"type":"chatgpt"}));
             }
             Message::OpenLogin=>{
@@ -343,7 +369,7 @@ impl Space {
             Message::Logout if self.ready && !self.busy && !self.command_busy && !self.chat_mutation_pending() && self.login_id.is_none() && !self.pending.values().any(|(p,_)|*p==Pending::Login)=>{
                 self.rpc(Pending::Logout,"account/logout",json!({}));
             }
-            Message::UseProject if self.ready && !self.busy && !self.command_busy && !self.chat_mutation_pending()=>{
+            Message::UseProject if self.ready && self.account_verified && !self.busy && !self.command_busy && !self.chat_mutation_pending()=>{
                 match std::fs::canonicalize(&self.project) {
                     Ok(p) if p.is_dir()=>{
                         let path=p.to_string_lossy().into_owned();
@@ -454,12 +480,27 @@ impl Space {
         match pending {
             Pending::Init=>{
                 self.send_raw(json!({"method":"initialized"}));self.ready=true;self.status="Engine connected.".into();self.refresh();
-                if self.cwd.is_some(){self.list();}else if !self.project.is_empty(){let _=self.update(Message::UseProject);}
+
             }
             Pending::Account=>{
                 let a=&r["account"];
                 self.account=if a.is_null() {"Signed out".into()} else {format!("{} · {}",field(a,"type"),field(a,"planType"))};
                 self.email=field(a,"email").to_owned();self.workspace_name=field(a,"workspaceName").to_owned();
+                let identity=profiles::Identity::from_response(r);
+                let idx=self.settings.active_profile;
+                let duplicate=identity.as_ref().is_some_and(|id|self.settings.identities.iter().enumerate().any(|(i,old)|i!=idx&&old.as_ref().is_some_and(|other|id.same_user(other))));
+                let changed=self.settings.identities[idx].as_ref().zip(identity.as_ref()).is_some_and(|(old,new)|!old.same_user(new));
+                if changed||a.is_null()||duplicate{self.reset_chat();self.chats.clear();self.workspace_write=false;self.pending.retain(|_,(p,_)|!matches!(p,Pending::List|Pending::Archived|Pending::Plugins|Pending::Mcp));self.archived.clear();self.plugins.clear();self.mcp_servers.clear();}
+                self.account_verified=a.is_object()&&!duplicate;
+                self.settings.identities[idx]=if duplicate{None}else{identity};
+                self.save();
+                if duplicate{self.status="This account is already added. Sign out here and use a different account.".into();self.adding_account=false;return;}
+                if self.account_verified{
+                    self.adding_account=false;self.status="Account connected.".into();
+                    if self.cwd.is_some(){self.list();}else if !self.project.is_empty(){let _=self.update(Message::UseProject);}
+                }else if self.adding_account&&!self.discovering_accounts{
+                    self.adding_account=false;let _=self.update(Message::Login);
+                }
             }
             Pending::Login=>{
                 let url=field(r,"authUrl");
@@ -467,8 +508,8 @@ impl Space {
                 if codex::valid_login_url(url) {self.auth_url=Some(url.to_owned());self.status="Open the official sign-in page.".into();}
                 else {self.status="No trusted browser URL returned.".into();}
             }
-            Pending::CancelLogin=>{self.login_id=None;self.auth_url=None;}
-            Pending::Logout=>{self.email.clear();self.workspace_name.clear();self.quota_windows.clear();self.archived.clear();self.archive_cursor=None;self.archive_loaded=false;self.plugins.clear();self.mcp_servers.clear();self.reset_chat();self.chats.clear();self.pending.retain(|_,(p,_)| !matches!(p,Pending::List|Pending::Archived|Pending::Plugins|Pending::Mcp|Pending::Account|Pending::Limits|Pending::Models));self.auth_url=None;self.login_id=None;self.models.clear();self.model=None;self.effort=None;self.refresh();}
+            Pending::CancelLogin=>{self.adding_account=false;self.login_id=None;self.auth_url=None;}
+            Pending::Logout=>{self.account_verified=false;self.adding_account=false;self.settings.identities[self.settings.active_profile]=None;self.save();self.email.clear();self.workspace_name.clear();self.quota_windows.clear();self.archived.clear();self.archive_cursor=None;self.archive_loaded=false;self.plugins.clear();self.mcp_servers.clear();self.reset_chat();self.chats.clear();self.pending.retain(|_,(p,_)| !matches!(p,Pending::List|Pending::Archived|Pending::Plugins|Pending::Mcp|Pending::Account|Pending::Limits|Pending::Models));self.auth_url=None;self.login_id=None;self.models.clear();self.model=None;self.effort=None;self.refresh();}
             Pending::Models=>{
                 if let Some(items)=r["data"].as_array(){for m in items{
                     let Some(id)=m["model"].as_str().or_else(||m["id"].as_str())else{continue;};
@@ -580,7 +621,7 @@ impl Space {
                 self.status=if p["success"].as_bool()==Some(true) {"Signed in.".into()} else {"Sign-in did not complete.".into()};
                 self.refresh();return;
             }
-            "account/updated"=>{self.refresh();return;}
+            "account/updated"=>{self.account_verified=false;self.refresh();return;}
             "account/rateLimits/updated"=>{self.show_limits(&p["rateLimits"]);return;}
             "serverRequest/resolved"=>{
                 self.approvals.retain(|a|a.id!=p["requestId"]);return;
@@ -670,23 +711,40 @@ impl Space {
         self.btn(text(label.to_owned()).size(13)).padding([8,10]).style(self.button_style(if self.section==section{1}else{2})).on_press(Message::Section(section))
     }
     fn profile_picker(&self)->Element<'_,Message>{
-        let mut items=row![].spacing(5);
-        for i in 0..profiles::COUNT{let mut b=self.btn(text(profiles::label(i))).style(self.button_style(if i==self.settings.active_profile{0}else{1}));if self.switch_allowed()&&i!=self.settings.active_profile{b=b.on_press(Message::SelectProfile(i));}items=items.push(b);}
-        items.wrap().into()
+        let mut items=column![].spacing(4);
+        if self.settings.web_mode{return items.into();}
+        let count=self.settings.identities.iter().filter(|a|a.is_some()).count();
+        for (i,identity) in self.settings.identities.iter().enumerate(){
+            if let Some(id)=identity{
+                let active=i==self.settings.active_profile;
+                let label=format!("{}{}",if active&&self.account_verified{"✓  "}else if active{"…  "}else{""},id.label(self.settings.show_email));
+                let mut b=self.btn(text(label).size(13)).width(Length::Fill).style(self.button_style(if active{1}else{2}));
+                if self.switch_allowed()&&!active&&self.prompt.trim().is_empty(){b=b.on_press(Message::SelectProfile(i));}
+                items=items.push(b);
+            }
+        }
+        if count<profiles::COUNT{
+            let mut add=self.btn("+ Add account").style(self.button_style(2)).width(Length::Fill);
+            if self.switch_allowed()&&self.prompt.trim().is_empty(){add=add.on_press(Message::AddAccount);}
+            items=items.push(add);
+        }
+        if self.discovering_accounts{items=items.push(text("Checking saved accounts…").size(11));}
+        items.into()
     }
     fn account_view(&self)->Element<'_,Message>{
         let mut engine=self.input("Codex executable",&self.settings.binary).padding(11);
         if self.session.is_none(){engine=engine.on_input(Message::Binary);}
         let connect=if self.session.is_some(){self.btn("Disconnect").style(self.button_style(1)).on_press(Message::Disconnect)}else{self.btn("Connect").on_press(Message::Connect)};
-        let mut content=column![text("Account").size(26),self.profile_picker(),text(profiles::label(self.settings.active_profile)).size(13),text(&self.account).size(18),text(&self.limits).size(14),
+        let mut content=column![text("Account").size(26),self.profile_picker(),text(if self.account_verified{"Connected"}else{"Not verified in this session"}).size(13),text(&self.account).size(18),text(&self.limits).size(14),
             
             text("Engine").size(17),row![engine,connect].spacing(8),
             checkbox("Connect automatically on launch",self.settings.auto_connect).on_toggle(Message::AutoConnect)].spacing(16);
         if self.ready {
             let mut login=self.btn("Sign in");let mut logout=self.btn("Sign out").style(self.button_style(1));let mut refresh=self.btn("Refresh").style(self.button_style(1));
-            if !self.busy&&!self.command_busy{login=login.on_press(Message::Login);logout=logout.on_press(Message::Logout);refresh=refresh.on_press(Message::Refresh);}
-            content=content.push(row![login,logout,refresh].spacing(8));
+            if !self.busy&&!self.command_busy&&!self.discovering_accounts{if !self.account_verified{login=login.on_press(Message::Login);}logout=logout.on_press(Message::Logout);refresh=refresh.on_press(Message::Refresh);}
+            content=content.push(row![login,logout,refresh].spacing(8).wrap());
         }
+        if !self.settings.web_mode{let mut discover=self.btn("Find saved accounts").style(self.button_style(1));if self.switch_allowed(){discover=discover.on_press(Message::DiscoverAccounts);}content=content.push(discover).push(text("Saved account names come from Codex. Inactive accounts are rechecked when selected.").size(12));}
         if self.auth_url.is_some(){content=content.push(row![self.btn("Continue in browser").on_press(Message::OpenLogin),self.btn("Cancel").style(self.button_style(1)).on_press(Message::CancelLogin)].spacing(8));}
         content.into()
     }
@@ -861,7 +919,7 @@ impl Space {
             Tab::Chat=>{
                 if self.transcript.is_empty(){
                     let mut start=column![text(if self.thread.is_some(){"What shall we build?"}else{"New conversation"}).size(29)].spacing(13);
-                    if !self.ready{start=start.push(self.btn("Connect to Codex").on_press(Message::Connect));}else if self.cwd.is_none(){start=start.push(self.btn("Open project").on_press(Message::Pick(true)));}else if self.thread.is_none()&&self.project_ready(){start=start.push(self.btn("New chat").on_press(Message::NewChat));}
+                    if !self.ready{start=start.push(self.btn("Connect to Codex").on_press(Message::Connect));}else if !self.account_verified{start=start.push(self.btn("Sign in").on_press(Message::Section(Section::Account)));}else if self.cwd.is_none(){start=start.push(self.btn("Open project").on_press(Message::Pick(true)));}else if self.thread.is_none()&&self.project_ready(){start=start.push(self.btn("New chat").on_press(Message::NewChat));}
                     center=center.push(self.panel(container(start).center_x(Length::Fill).center_y(Length::Fill),Length::Fill).height(Length::Fill));
                 }else{
                     let mut cut=self.transcript.len().saturating_sub(self.transcript_limit);

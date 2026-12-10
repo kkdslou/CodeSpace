@@ -50,6 +50,7 @@ pub struct Settings {
     pub auto_refresh_models: bool,
     pub active_profile:usize,
     pub profile_prefs:[ProfilePrefs;3],
+    pub identities:[Option<crate::profiles::Identity>;3],
     pub web_mode:bool,
     pub model_id: Option<String>,
     pub effort: Option<String>,
@@ -58,7 +59,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self { binary:"codex".into(), recent:vec![], opacity:0.96, radius:14.0,
-            accent:"Red".into(), low_power:false, background:"White".into(), photo:false, blur:0.0, dim:0.0, auto_connect:true, schema:2, button_radius:12.0, input_radius:12.0, sidebar_width:248.0, ui_scale:1.0, chat_size:15.0, spacing:12.0, borders:true, sidebar_visible:true, photo_fit:"Cover".into(), font_family:"System".into(), show_status:false, panel_color:"Auto".into(), button_padding:9.0, border_width:1.0, photo_saturation:1.0, remember_projects:true, show_copy:true, show_model_picker:true, show_console:true, restore_project:true, show_email:false, history_chunk:24000, idle_poll_ms:500, auto_check_updates:true, auto_install_updates:false, preview_updates:true, auto_refresh_models:true, active_profile:0, profile_prefs:std::array::from_fn(|_|ProfilePrefs::default()), web_mode:false, model_id:None, effort:None }
+            accent:"Red".into(), low_power:false, background:"White".into(), photo:false, blur:0.0, dim:0.0, auto_connect:true, schema:2, button_radius:12.0, input_radius:12.0, sidebar_width:248.0, ui_scale:1.0, chat_size:15.0, spacing:12.0, borders:true, sidebar_visible:true, photo_fit:"Cover".into(), font_family:"System".into(), show_status:false, panel_color:"Auto".into(), button_padding:9.0, border_width:1.0, photo_saturation:1.0, remember_projects:true, show_copy:true, show_model_picker:true, show_console:true, restore_project:true, show_email:false, history_chunk:24000, idle_poll_ms:500, auto_check_updates:true, auto_install_updates:false, preview_updates:true, auto_refresh_models:true, active_profile:0, profile_prefs:std::array::from_fn(|_|ProfilePrefs::default()), identities:std::array::from_fn(|_|None), web_mode:false, model_id:None, effort:None }
     }
 }
 
