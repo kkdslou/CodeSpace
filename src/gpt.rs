@@ -31,17 +31,21 @@ impl Session{pub fn fresh(&self)->bool{self.secrets.expires>Instant::now()+Durat
 #[derive(Clone,Debug,PartialEq,Eq)]
 pub struct Model{pub slug:String,pub label:String}
 impl fmt::Display for Model{fn fmt(&self,f:&mut fmt::Formatter<'_>)->fmt::Result{f.write_str(&self.label)}}
-#[derive(Clone,Debug,Serialize)]
-pub struct ChatMessage{role:&'static str,content:String}
+#[derive(Clone,Debug,Serialize,Deserialize)]
+pub struct ChatMessage{role:String,content:String}
 impl ChatMessage{
-    pub fn user(content:String)->Self{Self{role:"user",content}}
-    pub fn assistant(content:String)->Self{Self{role:"assistant",content}}
+    pub fn user(content:String)->Self{Self{role:"user".into(),content}}
+    pub fn assistant(content:String)->Self{Self{role:"assistant".into(),content}}
+    pub fn valid(&self)->bool{matches!(self.role.as_str(),"user"|"assistant")&&self.content.len()<=MAX_TEXT}
+    pub fn len(&self)->usize{self.content.len()}
+    pub fn user_text(&self)->Option<&str>{(self.role=="user").then_some(self.content.as_str())}
     pub fn render(&self)->String{format!("{}\n{}\n\n",if self.role=="user"{"You"}else{"GPT"},self.content)}
 }
 #[derive(Default)]
 pub struct Slot{
     pub session:Option<Session>,pub models:Vec<Model>,pub model:Option<Model>,
     pub history:Vec<ChatMessage>,pub draft:String,pub status:String,
+    pub library:Vec<crate::library::Chat>,pub selected:Option<String>,pub library_ok:bool,pub search:String,pub import_path:String,pub import_confirm:bool,
 }
 pub fn host_id()->String{format!("urn:uuid:{}",uuid::Uuid::new_v4())}
 fn random()->String{format!("{}{}",uuid::Uuid::new_v4().simple(),uuid::Uuid::new_v4().simple())}

@@ -3,6 +3,7 @@ mod settings;
 mod storage;
 mod profiles;
 mod gpt;
+mod library;
 mod appearance;
 mod updates;
 
@@ -71,7 +72,7 @@ impl std::fmt::Display for Model {
     fn fmt(&self,f:&mut std::fmt::Formatter<'_>)->std::fmt::Result { f.write_str(&self.label) }
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Chat { id:String, label:String }
+struct Chat { id:String, label:String, cwd:Option<String> }
 impl std::fmt::Display for Chat {
     fn fmt(&self,f:&mut std::fmt::Formatter<'_>)->std::fmt::Result { f.write_str(&self.label) }
 }
@@ -92,7 +93,7 @@ struct Space {
     next:u64, pending:HashMap<u64,(Pending,Instant)>, ready:bool, status:String,
     account:String, auth_url:Option<String>, login_id:Option<String>, limits:String,
     models:Vec<Model>, model:Option<Model>, effort:Option<String>,
-    chats:Vec<Chat>, thread:Option<String>, turn:Option<String>, busy:bool,
+    chats:Vec<Chat>, chat_cursor:Option<String>, chat_append:bool, thread:Option<String>, turn:Option<String>, busy:bool,
     approvals:VecDeque<Approval>, proposed:HashMap<String,String>,
     prompt:String, transcript:String, output:String, diff:String, streamed:bool,
     workspace_write:bool, tab:Tab, command:String, command_busy:bool, dirty:Option<Instant>,
@@ -113,7 +114,7 @@ impl Default for Space {
         let history_chunk=settings.history_chunk;
         Self {account_verified:false,discovering_accounts:false,adding_account:false,gpt_slots:std::array::from_fn(|_|gpt::Slot::default()),gpt_busy:false,gpt_cancel:None,gpt_refresh_at:Instant::now(),settings, project, cwd:None, session:None, next:1, pending:HashMap::new(), ready:false,
             status:"Start the local Codex engine.".into(), account:"Not connected".into(), auth_url:None, login_id:None, limits:"Unavailable".into(),
-            models:vec![],model:None,effort:None,chats:vec![],thread:None,turn:None,busy:false,
+            models:vec![],model:None,effort:None,chats:vec![],chat_cursor:None,chat_append:false,thread:None,turn:None,busy:false,
             approvals:VecDeque::new(),proposed:HashMap::new(),prompt:String::new(),transcript:String::new(),output:String::new(),diff:String::new(),streamed:false,
             workspace_write:false,tab:Tab::Chat,command:String::new(),command_busy:false,dirty:None,
             email:String::new(),workspace_name:String::new(),quota_windows:vec![],archived:vec![],archive_cursor:None,archive_append:false,archive_loaded:false,rename_draft:String::new(),plugins:vec![],mcp_servers:vec![],integration_status:"Not loaded".into(),
@@ -129,6 +130,7 @@ enum Message {
     ButtonRadius(f32), InputRadius(f32), SidebarWidth(f32), UiScale(f32), ChatSize(f32), Spacing(f32), Borders(bool), SidebarVisible(bool), PhotoFit(String), FontFamily(String), ShowStatus(bool), AccentDraft(String), BaseDraft(String), ApplyAccent, ApplyBase,
     RestoreProject(bool), ShowEmail(bool), HistoryChunk(String), IdlePoll(String), LoadArchive(bool), ArchiveCurrent, RestoreChat(String), RenameDraft(String), RenameCurrent, RefreshPlugins, RefreshMcp, OpenConfig, ClearRecent, CopyDiagnostics,
     PanelColor(String), ButtonPadding(f32), BorderWidth(f32), PhotoSaturation(f32), RememberProjects(bool), ShowCopy(bool), ShowModelPicker(bool), ShowConsole(bool), Preset(String),
+    RefreshChats, MoreChats, OpenCloudCodex, GptSearch(String), GptOpen(String), GptCopyImported, GptImportPath(String), GptImportConfirm(bool), GptChooseImport, GptImportChosen(usize,Result<Option<String>,String>), GptImport, GptImported(usize,Result<(Vec<library::Chat>,String),String>), GptLibraryLoaded(usize,Result<Vec<library::Chat>,String>), GptDeleteLocal, GptExportHelp,
     GptLogin(usize), GptSignedIn(usize,Result<gpt::Session,String>), GptCancel, GptSelect(usize), GptRefresh, GptModels(usize,Result<Vec<gpt::Model>,String>), GptModel(gpt::Model), GptPrompt(String), GptSend, GptAnswer(usize,String,Result<String,String>), GptNew, GptSignOut, GptSignedOut(usize,Result<(),String>), GptForget, GptUsage,
     SelectProfile(usize), AddAccount, DiscoverAccounts, AccountsDiscovered(Vec<(usize,Result<Option<profiles::Identity>,String>)>), SwitchMode(bool), OpenChatGPT,
     Resize(f32), ToggleSidebar, ColorTarget(bool), ColorChannel(usize,f32), MoreHistory,
@@ -175,16 +177,21 @@ impl Space {
 
     }
     fn list(&mut self) {
-        if !self.account_verified{return;}
-        if let Some(cwd)=self.cwd.clone() {
-            self.rpc(Pending::List,"thread/list",json!({"limit":60,"cwd":cwd,"currentAccountOnly":true,"sourceKinds":["cli","vscode","appServer"]}));
-        }
+        if !self.account_verified||self.pending.values().any(|(p,_)|*p==Pending::List){return;}
+        self.chat_append=false;
+        self.rpc(Pending::List,"thread/list",json!({"limit":100,"currentAccountOnly":true,"sortKey":"updated_at","sortDirection":"desc"}));
+    }
+    fn can_open_chat(&self)->bool{self.ready&&self.account_verified&&!self.settings.web_mode&&!self.busy&&!self.command_busy&&!self.chat_mutation_pending()&&!self.update_installing&&self.prompt.trim().is_empty()}
+    fn save_gpt_library(&mut self,i:usize){
+        let slot=&mut self.gpt_slots[i];
+        if !slot.library_ok{slot.status="Local library unavailable; not overwriting saved data.".into();return;}
+        if let Some(session)=&slot.session{if let Err(e)=library::save(&session.registration,&slot.library){slot.status=format!("Chat not saved to disk: {e}");}}
     }
     fn reset_chat(&mut self) {
         self.thread=None;self.turn=None;self.transcript_limit=self.settings.history_chunk;self.rename_draft.clear();self.transcript.clear();self.output.clear();self.diff.clear();
         self.approvals.clear();self.proposed.clear();self.streamed=false;self.busy=false;
     }
-    fn clear_account_context(&mut self){self.reset_chat();self.chats.clear();self.archived.clear();self.archive_cursor=None;self.archive_loaded=false;self.archive_append=false;self.plugins.clear();self.mcp_servers.clear();self.integration_status="Not loaded".into();self.quota_windows.clear();self.limits="Unavailable".into();self.models.clear();self.model_pages.clear();self.model_default=None;self.model_cursor=None;self.model_page_count=0;self.model=None;self.effort=None;self.workspace_write=false;self.prompt.clear();self.command.clear();self.search.clear();self.cwd=None;self.project.clear();self.pending.retain(|_,(p,_)|!matches!(p,Pending::List|Pending::Archived|Pending::Plugins|Pending::Mcp|Pending::Models|Pending::Limits));}
+    fn clear_account_context(&mut self){self.reset_chat();self.chats.clear();self.chat_cursor=None;self.chat_append=false;self.archived.clear();self.archive_cursor=None;self.archive_loaded=false;self.archive_append=false;self.plugins.clear();self.mcp_servers.clear();self.integration_status="Not loaded".into();self.quota_windows.clear();self.limits="Unavailable".into();self.models.clear();self.model_pages.clear();self.model_default=None;self.model_cursor=None;self.model_page_count=0;self.model=None;self.effort=None;self.workspace_write=false;self.prompt.clear();self.command.clear();self.search.clear();self.cwd=None;self.project.clear();self.pending.retain(|_,(p,_)|!matches!(p,Pending::List|Pending::Archived|Pending::Plugins|Pending::Mcp|Pending::Models|Pending::Limits));}
     fn disconnect(&mut self) {
         self.account_verified=false;self.clear_account_context();self.session=None;self.ready=false;self.pending.clear();self.auth_url=None;self.login_id=None;
         self.busy=false;self.command_busy=false;self.turn=None;self.thread=None;self.approvals.clear();
@@ -261,6 +268,53 @@ impl Space {
             Message::OpenConfig=>{if let Some(path)=settings::file().and_then(|p|p.parent().map(|p|p.to_path_buf())){if let Err(e)=std::fs::create_dir_all(&path){self.status=e.to_string();}else{open_external(&path.to_string_lossy(),&mut self.status);}}}
             Message::ClearRecent=>{self.settings.recent.clear();self.save();self.status="Recent project list cleared.".into();}
             Message::CopyDiagnostics=>return iced::clipboard::write(format!("CodeSpace {}\nOS: {}\nArchitecture: {}\nEngine: {}\nTheme: {}\nModels available: {}\nLow power: {}\nWindow width: {:.0}",env!("CARGO_PKG_VERSION"),std::env::consts::OS,std::env::consts::ARCH,if self.ready{"connected"}else{"disconnected"},self.settings.background,self.models.len(),self.settings.low_power,self.window_width)),
+            Message::RefreshChats if self.can_open_chat()=>self.list(),
+            Message::MoreChats if self.can_open_chat()&&!self.pending.values().any(|(p,_)|*p==Pending::List)=>{
+                if let Some(cursor)=self.chat_cursor.clone(){self.chat_append=true;self.rpc(Pending::List,"thread/list",json!({"limit":100,"cursor":cursor,"currentAccountOnly":true,"sortKey":"updated_at","sortDirection":"desc"}));}
+            }
+            Message::OpenCloudCodex=>open_external("https://chatgpt.com/codex",&mut self.status),
+            Message::GptSearch(v) if self.settings.web_mode=>self.gpt_slots[self.settings.gpt_active].search=v.chars().take(200).collect(),
+            Message::GptOpen(id) if self.settings.web_mode&&!self.gpt_busy=>{
+                let slot=&mut self.gpt_slots[self.settings.gpt_active];
+                if slot.draft.trim().is_empty(){if let Some(chat)=slot.library.iter().find(|c|c.id==id){
+                    slot.history=chat.messages.clone();slot.selected=Some(id);slot.status=if chat.imported{"Browser snapshot · read-only".into()}else{"Local conversation".into()};self.tab=Tab::Chat;self.compact_drawer=false;
+                }}
+            }
+            Message::GptCopyImported if self.settings.web_mode&&!self.gpt_busy=>{
+                let slot=&mut self.gpt_slots[self.settings.gpt_active];
+                if slot.selected.as_ref().is_some_and(|id|slot.library.iter().any(|c|c.id==*id&&c.imported)){
+                    slot.selected=None;gpt::trim_history(&mut slot.history);slot.status="Local copy. Sending a message will include this copied context.".into();
+                }
+            }
+            Message::GptImportPath(v) if self.settings.web_mode&&!self.gpt_busy=>{let slot=&mut self.gpt_slots[self.settings.gpt_active];slot.import_path=v.chars().take(4096).collect();slot.import_confirm=false;}
+            Message::GptImportConfirm(v) if self.settings.web_mode&&!self.gpt_busy=>self.gpt_slots[self.settings.gpt_active].import_confirm=v,
+            Message::GptChooseImport if self.settings.web_mode&&!self.gpt_busy=>{
+                let i=self.settings.gpt_active;self.gpt_busy=true;
+                return Task::perform(async{tokio::task::spawn_blocking(library::choose).await.map_err(|_|"File picker failed.".to_owned()).and_then(|r|r)},move|r|Message::GptImportChosen(i,r));
+            }
+            Message::GptImportChosen(i,r)=>{self.gpt_busy=false;if i<3{match r{Ok(Some(path))=>{self.gpt_slots[i].import_path=path;self.gpt_slots[i].import_confirm=false;},Ok(None)=>{},Err(e)=>self.gpt_slots[i].status=e}}}
+            Message::GptImport if self.settings.web_mode&&!self.gpt_busy=>{
+                let i=self.settings.gpt_active;let slot=&self.gpt_slots[i];
+                if slot.library_ok&&slot.import_confirm&&!slot.import_path.trim().is_empty(){
+                    if let Some(session)=&slot.session{
+                        let reg=session.registration.clone();let chats=slot.library.clone();let path=std::path::PathBuf::from(slot.import_path.trim());
+                        self.gpt_busy=true;self.gpt_slots[i].status="Reading export locally…".into();
+                        return Task::perform(async move{tokio::task::spawn_blocking(move||library::import(&reg,&path,chats)).await.map_err(|_|"Import worker failed.".to_owned()).and_then(|r|r)},move|r|Message::GptImported(i,r));
+                    }
+                }
+            }
+            Message::GptImported(i,r)=>{
+                self.gpt_busy=false;if i<3{let slot=&mut self.gpt_slots[i];match r{Ok((chats,status))=>{slot.library=chats;slot.import_confirm=false;slot.import_path.clear();slot.status=status;slot.selected=None;slot.history.clear();slot.draft.clear();},Err(e)=>slot.status=e}}
+            }
+            Message::GptLibraryLoaded(i,r)=>{
+                self.gpt_busy=false;if i<3{let slot=&mut self.gpt_slots[i];match r{Ok(chats)=>{slot.library=chats;slot.library_ok=true;slot.status=format!("{} saved chats",slot.library.len());},Err(e)=>{slot.library_ok=false;slot.status=e;}}}
+                return Task::done(Message::GptRefresh);
+            }
+            Message::GptDeleteLocal if self.settings.web_mode&&!self.gpt_busy=>{
+                let i=self.settings.gpt_active;let slot=&mut self.gpt_slots[i];
+                if slot.library_ok{if let Some(id)=slot.selected.take(){let mut chats=slot.library.clone();chats.retain(|c|c.id!=id);if let Some(session)=&slot.session{match library::save(&session.registration,&chats){Ok(())=>{slot.library=chats;slot.history.clear();slot.draft.clear();slot.status="Removed from this device only.".into();},Err(e)=>{slot.selected=Some(id);slot.status=e;}}}}}
+            }
+            Message::GptExportHelp=>open_external("https://help.openai.com/en/articles/7260999-exporting-your-chatgpt-history-and-data",&mut self.status),
             Message::GptLogin(i) if self.settings.web_mode&&!self.gpt_busy&&!self.update_installing&&i<3=>{
                 let host=self.settings.gpt_host.get_or_insert_with(gpt::host_id).clone();
                 if let Err(e)=self.settings.save(){self.status=format!("Cannot save host registration: {e}");return Task::none();}
@@ -281,7 +335,8 @@ impl Space {
                         self.settings.gpt_registrations[i]=Some(session.registration.clone());self.settings.gpt_active=i;
                         self.gpt_slots[i].session=Some(session);self.gpt_slots[i].models.clear();self.gpt_slots[i].model=None;self.gpt_slots[i].status="Connected. Loading models…".into();
                         self.save();self.status="GPT connected with your authorized ChatGPT plan.".into();
-                        return Task::done(Message::GptRefresh);
+                        let reg=self.gpt_slots[i].session.as_ref().unwrap().registration.clone();self.gpt_busy=true;
+                        return Task::perform(async move{tokio::task::spawn_blocking(move||library::load(&reg)).await.map_err(|_|"History worker failed.".to_owned()).and_then(|r|r)},move|r|Message::GptLibraryLoaded(i,r));
                     }
                     Ok(_)=>{},Err(e)=>self.status=e,
                 }
@@ -300,9 +355,9 @@ impl Space {
             }
             Message::GptModel(model) if self.settings.web_mode&&!self.gpt_busy=>{let slot=&mut self.gpt_slots[self.settings.gpt_active];if slot.models.contains(&model){slot.model=Some(model);}}
             Message::GptPrompt(v) if self.settings.web_mode&&!self.gpt_busy=>{if v.len()<=65_536{self.gpt_slots[self.settings.gpt_active].draft=v;}else{self.status="GPT prompt is too large.".into();}}
-            Message::GptNew if self.settings.web_mode&&!self.gpt_busy=>{let slot=&mut self.gpt_slots[self.settings.gpt_active];slot.history.clear();slot.draft.clear();self.tab=Tab::Chat;}
+            Message::GptNew if self.settings.web_mode&&!self.gpt_busy=>{let slot=&mut self.gpt_slots[self.settings.gpt_active];slot.history.clear();slot.draft.clear();slot.selected=None;self.tab=Tab::Chat;}
             Message::GptSend if self.settings.web_mode&&!self.gpt_busy&&!self.update_installing=>{
-                let i=self.settings.gpt_active;let slot=&self.gpt_slots[i];let prompt=slot.draft.trim().to_owned();
+                let i=self.settings.gpt_active;let slot=&self.gpt_slots[i];if slot.selected.as_ref().is_some_and(|id|slot.library.iter().any(|c|c.id==*id&&c.imported)){return Task::none();}let prompt=slot.draft.trim().to_owned();
                 if !prompt.is_empty(){if let (Some(session),Some(model))=(slot.session.clone(),slot.model.clone()){
                     if !session.fresh(){self.status="GPT session expired. Reconnect in Settings.".into();return Task::none();}
                     let history=slot.history.clone();self.gpt_busy=true;self.gpt_slots[i].status="Generating…".into();let request=prompt.clone();
@@ -310,7 +365,7 @@ impl Space {
                 }}
             }
             Message::GptAnswer(i,prompt,r)=>{
-                self.gpt_busy=false;if i<3{let slot=&mut self.gpt_slots[i];match r{Ok(answer)=>{slot.history.push(gpt::ChatMessage::user(prompt));slot.history.push(gpt::ChatMessage::assistant(answer));gpt::trim_history(&mut slot.history);slot.draft.clear();slot.status="Ready".into();},Err(e)=>slot.status=e}}
+                self.gpt_busy=false;if i<3{match r{Ok(answer)=>{let slot=&mut self.gpt_slots[i];slot.history.push(gpt::ChatMessage::user(prompt));slot.history.push(gpt::ChatMessage::assistant(answer));gpt::trim_history(&mut slot.history);slot.draft.clear();slot.status="Ready".into();let id=slot.selected.clone().unwrap_or_else(library::new_id);slot.selected=Some(id.clone());let chat=library::local(id,slot.history.clone());library::upsert(&mut slot.library,chat);self.save_gpt_library(i);},Err(e)=>self.gpt_slots[i].status=e}}
             }
             Message::GptSignOut if self.settings.web_mode&&!self.gpt_busy=>{
                 let i=self.settings.gpt_active;let session=self.gpt_slots[i].session.take();self.gpt_slots[i]=gpt::Slot::default();
@@ -387,7 +442,7 @@ impl Space {
             Message::AutoInstallUpdates(v)=>{self.settings.auto_install_updates=v;self.save();if v&&self.available_update.is_some(){return Task::done(Message::InstallUpdate);}}
             Message::PreviewUpdates(v) if !self.update_busy=>{self.settings.preview_updates=v;self.available_update=None;self.save();return Task::done(Message::CheckUpdates);}
             Message::AutoRefreshModels(v)=>{self.settings.auto_refresh_models=v;self.save();if v{self.refresh_models();}}
-            Message::ModelRefresh=>{if self.settings.web_mode&&self.settings.auto_refresh_models&&!self.gpt_busy&&self.gpt_refresh_at.elapsed()>=Duration::from_secs(300)&&self.gpt_slots[self.settings.gpt_active].session.as_ref().is_some_and(gpt::Session::fresh){return Task::done(Message::GptRefresh);}if self.settings.auto_refresh_models&&self.model_refresh_at.elapsed()>=Duration::from_secs(300)&&!self.busy&&!self.command_busy{self.refresh_models();}if self.settings.auto_install_updates&&self.available_update.is_some()&&!self.busy&&!self.command_busy&&!self.update_busy&&!self.update_installed&&!self.chat_mutation_pending(){return Task::done(Message::InstallUpdate);}}
+            Message::ModelRefresh=>{if !self.settings.web_mode&&self.can_open_chat(){self.list();}if self.settings.web_mode&&self.settings.auto_refresh_models&&!self.gpt_busy&&self.gpt_refresh_at.elapsed()>=Duration::from_secs(300)&&self.gpt_slots[self.settings.gpt_active].session.as_ref().is_some_and(gpt::Session::fresh){return Task::done(Message::GptRefresh);}if self.settings.auto_refresh_models&&self.model_refresh_at.elapsed()>=Duration::from_secs(300)&&!self.busy&&!self.command_busy{self.refresh_models();}if self.settings.auto_install_updates&&self.available_update.is_some()&&!self.busy&&!self.command_busy&&!self.update_busy&&!self.update_installed&&!self.chat_mutation_pending(){return Task::done(Message::InstallUpdate);}}
             Message::UpdateTimer=>return Task::done(Message::CheckUpdates),
             Message::CheckUpdates if !self.update_busy&&!self.update_installed=>{self.update_busy=true;self.update_status="Checking…".into();let preview=self.settings.preview_updates;return Task::perform(async move{tokio::task::spawn_blocking(move||updates::check(preview)).await.map_err(|e|e.to_string()).and_then(|r|r)},Message::UpdateResult);}
             Message::UpdateResult(r)=>{self.update_busy=false;match r{Ok(Some(v))=>{self.update_status=format!("Version {} is available.",v.version);self.available_update=Some(v);if self.settings.auto_install_updates&&!self.busy&&!self.command_busy&&!self.chat_mutation_pending(){return Task::done(Message::InstallUpdate);}},Ok(None)=>{self.available_update=None;self.update_status="No newer verified release found.".into();},Err(e)=>{self.available_update=None;self.update_status=e;}}}
@@ -410,7 +465,7 @@ impl Space {
                 let home=match profiles::home(self.settings.active_profile){Ok(h)=>h,Err(e)=>{self.status=format!("Cannot prepare profile: {e}");return Task::none();}};
                 self.session=Some(codex::Session::start(self.settings.binary.clone(),home,self.settings.active_profile!=0));
                 self.status="Connecting…".into();
-                self.rpc(Pending::Init,"initialize",json!({"clientInfo":{"name":"codespace","title":"CodeSpace","version":"0.17.0"}}));
+                self.rpc(Pending::Init,"initialize",json!({"clientInfo":{"name":"codespace","title":"CodeSpace","version":"0.18.0"}}));
             }
             Message::Disconnect if self.switch_allowed()=>{self.disconnect();self.project=if self.settings.restore_project{self.settings.recent.first().cloned().unwrap_or_default()}else{String::new()};self.status="Disconnected.".into();}
             Message::Refresh if self.ready && !self.busy=>{self.refresh();self.list();}
@@ -450,8 +505,9 @@ impl Space {
                 let params=json!({"cwd":self.cwd,"sandbox":"read-only","approvalPolicy":"never"});
                 self.busy=self.rpc(Pending::New,"thread/start",params);
             }
-            Message::SelectChat(chat) if self.project_ready()=>{
-                self.compact_drawer=false;self.tab=Tab::Chat;self.reset_chat();
+            Message::SelectChat(chat) if self.can_open_chat()&&self.chats.iter().any(|c|c.id==chat.id)=>{
+                let Some(path)=chat.cwd.as_ref().and_then(|p|std::fs::canonicalize(p).ok()).filter(|p|p.is_dir())else{self.status="The original project folder is unavailable; cannot resume this local chat.".into();return Task::none();};
+                self.compact_drawer=false;self.tab=Tab::Chat;self.reset_chat();self.workspace_write=false;let path=path.to_string_lossy().into_owned();self.project=path.clone();self.cwd=Some(path);
                 self.busy=self.rpc(Pending::Resume,"thread/resume",json!({"threadId":chat.id,"cwd":self.cwd,"sandbox":"read-only","approvalPolicy":"never"}));
             }
             Message::Model(v) if !self.busy=>{self.effort=Some(v.default.clone()).filter(|s|!s.is_empty());self.settings.model_id=Some(v.id.clone());self.settings.effort=self.effort.clone();self.model=Some(v);self.save();}
@@ -563,7 +619,7 @@ impl Space {
                 if duplicate{self.status="This account is already added. Sign out here and use a different account.".into();self.adding_account=false;return;}
                 if self.account_verified{
                     self.adding_account=false;self.status="Account connected.".into();self.refresh_models();self.rpc(Pending::Limits,"account/rateLimits/read",json!({}));
-                    if self.cwd.is_some(){self.list();}else if !self.project.is_empty(){let _=self.update(Message::UseProject);}
+                    self.list();if self.cwd.is_none()&&!self.project.is_empty(){let _=self.update(Message::UseProject);}
                 }else if self.adding_account&&!self.discovering_accounts{
                     self.adding_account=false;let _=self.update(Message::Login);
                 }
@@ -597,17 +653,23 @@ impl Space {
             }
             Pending::Limits=>self.show_limits(&r["rateLimits"]),
             Pending::List=>{
-                self.chats=r["data"].as_array().map(|a|a.iter().filter_map(|t|{
-                    let id=t["id"].as_str()?;
-                    let name=t["name"].as_str().filter(|s|!s.is_empty()).or_else(||t["preview"].as_str().filter(|s|!s.is_empty())).unwrap_or(id);
-                    Some(Chat{id:id.into(),label:name.chars().take(45).collect()})
-                }).collect()).unwrap_or_default();
+                if !self.account_verified{return;}
+                if let Some(items)=r["data"].as_array(){
+                    if !self.chat_append{self.chats.clear();}
+                    for t in items{
+                        let Some(id)=t["id"].as_str()else{continue;};
+                        if self.chats.iter().any(|c|c.id==id){continue;}
+                        let name=t["name"].as_str().filter(|s|!s.is_empty()).or_else(||t["preview"].as_str().filter(|s|!s.is_empty())).unwrap_or(id);
+                        self.chats.push(Chat{id:id.into(),label:name.chars().take(100).collect(),cwd:t["cwd"].as_str().map(str::to_owned)});
+                    }
+                    self.chat_cursor=r["nextCursor"].as_str().map(str::to_owned);
+                }
             }
             Pending::Archived=>{
                 if !self.archive_append{self.archived.clear();}
                 if let Some(items)=r["data"].as_array(){for t in items{
                     if let Some(id)=t["id"].as_str(){if !self.archived.iter().any(|c|c.id==id){let name=t["name"].as_str().filter(|s|!s.is_empty()).or_else(||t["preview"].as_str().filter(|s|!s.is_empty())).unwrap_or(id);
-                        self.archived.push(Chat{id:id.into(),label:name.chars().take(100).collect()});}}
+                        self.archived.push(Chat{id:id.into(),label:name.chars().take(100).collect(),cwd:t["cwd"].as_str().map(str::to_owned)});}}
                 }}
                 self.archive_cursor=r["nextCursor"].as_str().map(str::to_owned);self.archive_loaded=true;
             }
@@ -818,12 +880,24 @@ impl Space {
         body=body.push(row![login,logout].spacing(8).wrap());
         if !self.gpt_busy&&slot.session.is_none()&&self.settings.gpt_registrations[active].is_some(){body=body.push(self.btn("Forget saved connection").style(self.button_style(2)).on_press(Message::GptForget));}
         if self.gpt_cancel.is_some(){body=body.push(self.btn("Cancel sign-in").style(self.button_style(1)).on_press(Message::GptCancel));}
-        body.push(text(if fresh{"Using ChatGPT plan"}else{"Not connected · sign-in required"}).size(14)).push(checkbox("Show email address",self.settings.show_email).on_toggle(Message::ShowEmail)).push(self.btn("Manage ChatGPT usage").style(self.button_style(1)).on_press(Message::GptUsage)).push(text("Preview: authorization tokens and chats are kept in memory only. Reconnect after restart or expiry. Eligible accounts and explicit plan permission are required.").size(12)).into()
+        body.push(text(if fresh{"Using ChatGPT plan"}else{"Not connected · sign-in required"}).size(14)).push(checkbox("Show email address",self.settings.show_email).on_toggle(Message::ShowEmail)).push(self.btn("Manage ChatGPT usage").style(self.button_style(1)).on_press(Message::GptUsage)).push(text("Preview: authorization tokens stay in memory; chats are saved locally per verified registration. Reconnect after restart or expiry. Eligible accounts and explicit plan permission are required.").size(12)).into()
+    }
+    fn gpt_history_settings(&self)->Element<'_,Message>{
+        let slot=&self.gpt_slots[self.settings.gpt_active];
+        let mut pick=self.btn("Choose JSON file").style(self.button_style(1));if !self.gpt_busy{pick=pick.on_press(Message::GptChooseImport);}
+        let mut load=self.btn("Import snapshot");if !self.gpt_busy&&slot.session.is_some()&&slot.library_ok&&slot.import_confirm&&!slot.import_path.trim().is_empty(){load=load.on_press(Message::GptImport);}
+        let mut input=self.input("Path to conversations.json",&slot.import_path).width(Length::Fill);if !self.gpt_busy{input=input.on_input(Message::GptImportPath);}
+        column![text("Browser history import").size(26),text("ChatGPT does not expose website conversations through Sign in with ChatGPT. Export your data, extract the ZIP and select the JSON conversation file. Imports stay local and never update the browser.").size(14),self.btn("How to export ChatGPT data").style(self.button_style(1)).on_press(Message::GptExportHelp),text(format!("Import to: {}",self.active_name())).size(15),row![input,pick].spacing(8).wrap(),checkbox("This export belongs to the selected account",slot.import_confirm).on_toggle(Message::GptImportConfirm),load,text(&slot.status).size(13),text("Selected text branch only. Attachments and tool results are excluded. Limits: 64 MiB export, 32 MiB local library, 120 KB per chat. Sign in to access the local library.").size(12)].spacing(12).into()
     }
     fn gpt_chat_view(&self)->Element<'_,Message>{
         let i=self.settings.gpt_active;let slot=&self.gpt_slots[i];let fresh=slot.session.as_ref().is_some_and(gpt::Session::fresh);
         let mut history=String::new();for message in &slot.history{history.push_str(&message.render());}
         let mut body=column![].spacing(10).height(Length::Fill);
+        let imported=slot.selected.as_ref().and_then(|id|slot.library.iter().find(|c|c.id==*id&&c.imported));
+        if let Some(chat)=imported{
+            body=body.push(row![text(if chat.truncated{"Browser snapshot · shortened"}else{"Browser snapshot · read-only"}).size(13),iced::widget::Space::with_width(Length::Fill),self.btn("Continue as local copy").style(self.button_style(1)).on_press(Message::GptCopyImported),self.btn("Remove local copy").style(self.button_style(2)).on_press(Message::GptDeleteLocal)].spacing(5).wrap());
+            return body.push(self.panel(scrollable(text(history).size(self.settings.chat_size)).height(Length::Fill),Length::Fill).height(Length::Fill)).into();
+        }
         if !fresh{
             let mut login=self.btn("Continue with ChatGPT");if !self.gpt_busy{login=login.on_press(Message::GptLogin(i));}
             let mut start=column![text("GPT").size(30),text("Chat directly in CodeSpace using your authorized ChatGPT plan.").size(15),login,self.btn("Open ChatGPT website").style(self.button_style(1)).on_press(Message::OpenChatGPT)].spacing(12);
@@ -924,6 +998,7 @@ impl Space {
                 if self.archive_cursor.is_some(){body=body.push(self.btn("Load more").on_press(Message::LoadArchive(true)));}
                 body.into()
             }
+            Section::Data if self.settings.web_mode=>self.gpt_history_settings(),
             Section::Data=>column![text("Local data & privacy").size(26),text("CodeSpace preferences and imported wallpaper stay in the local configuration directory. Codex manages its own account credentials and conversation history.").size(14),checkbox("Remember recent projects",self.settings.remember_projects).on_toggle(Message::RememberProjects),text(format!("{} recent projects",self.settings.recent.len())).size(14),row![self.btn("Open local settings folder").on_press(Message::OpenConfig),self.btn("Clear recent projects").style(self.button_style(1)).on_press(Message::ClearRecent)].spacing(8).wrap(),self.btn("Copy current buffered chat").style(self.button_style(1)).on_press(Message::CopyChat),text("Clearing recent projects does not delete project files or Codex chats. Server-side privacy and account controls remain in the official service.").size(13)].spacing(14).into(),
             Section::Plugins=>{
                 let mut refresh=self.btn("Load installed plugins");if self.ready&&!self.busy{refresh=refresh.on_press(Message::RefreshPlugins);}
@@ -1004,11 +1079,25 @@ impl Space {
             if !search.is_empty()&&!c.label.to_lowercase().contains(&search){continue;}
             let active=self.thread.as_deref()==Some(c.id.as_str());
             let mut b=self.btn(text(&c.label).size(13)).padding(10).width(Length::Fill).style(self.button_style(if active{1}else{2}));
-            if self.project_ready(){b=b.on_press(Message::SelectChat(c.clone()));}chats=chats.push(b);
+            if self.can_open_chat(){b=b.on_press(Message::SelectChat(c.clone()));}chats=chats.push(b);
         }
-        sidebar=sidebar.push(scrollable(chats).height(Length::Fill))
+        if self.chat_cursor.is_some(){let mut more=self.btn("Load more chats");if self.can_open_chat(){more=more.on_press(Message::MoreChats);}chats=chats.push(more);}
+        let mut refresh=self.btn("Refresh local chats").style(self.button_style(1));if self.can_open_chat(){refresh=refresh.on_press(Message::RefreshChats);}
+        sidebar=sidebar.push(row![refresh,self.btn("Cloud").style(self.button_style(2)).on_press(Message::OpenCloudCodex)].spacing(6).wrap()).push(scrollable(chats).height(Length::Fill))
             .push(row![self.btn(text(self.active_name()).size(13)).style(self.button_style(2)).width(Length::Fill).on_press(Message::Section(Section::Account)),self.btn("Settings").style(self.button_style(1)).on_press(Message::Section(Section::Appearance))].spacing(6));
-        if self.settings.web_mode{let mut new=self.btn("+ New chat").width(Length::Fill);if !self.gpt_busy{new=new.on_press(Message::GptNew);}sidebar=column![text("CodeSpace").size(28).color(appearance::accent(&self.settings.accent)),new,iced::widget::Space::with_height(Length::Fill),row![self.btn(text(self.active_name()).size(13)).style(self.button_style(2)).width(Length::Fill).on_press(Message::Section(Section::Account)),self.btn("Settings").style(self.button_style(1)).on_press(Message::Section(Section::Appearance))].spacing(6)].spacing(10);}
+        if self.settings.web_mode{
+            let slot=&self.gpt_slots[self.settings.gpt_active];
+            let mut new=self.btn("+ New chat").width(Length::Fill);if !self.gpt_busy{new=new.on_press(Message::GptNew);}
+            let mut history=column![].spacing(4);let filter=slot.search.to_lowercase();
+            for chat in &slot.library{
+                if !filter.is_empty()&&!chat.title.to_lowercase().contains(&filter){continue;}
+                let label=if chat.imported{format!("Browser · {}",chat.title)}else{chat.title.clone()};
+                let mut b=self.btn(text(label).size(13)).width(Length::Fill).style(self.button_style(if slot.selected.as_ref()==Some(&chat.id){1}else{2}));
+                if !self.gpt_busy&&slot.draft.trim().is_empty(){b=b.on_press(Message::GptOpen(chat.id.clone()));}
+                history=history.push(b);
+            }
+            sidebar=column![text("CodeSpace").size(28).color(appearance::accent(&self.settings.accent)),new,self.input("Search chats",&slot.search).on_input(Message::GptSearch),self.btn("Import browser chats").style(self.button_style(1)).on_press(Message::Section(Section::Data)),scrollable(history).height(Length::Fill),row![self.btn(text(self.active_name()).size(13)).style(self.button_style(2)).width(Length::Fill).on_press(Message::Section(Section::Account)),self.btn("Settings").style(self.button_style(1)).on_press(Message::Section(Section::Appearance))].spacing(6)].spacing(10);
+        }
         let compact=self.compact();
         let sidebar=self.panel(sidebar,if compact{Length::Fill}else{Length::Fixed(self.settings.sidebar_width)}).height(Length::Fill);
         let mut tabs=row![self.btn("☰").style(self.button_style(2)).on_press(Message::ToggleSidebar)].spacing(6);
