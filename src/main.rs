@@ -172,7 +172,8 @@ impl Space {
             json!({"type":"workspaceWrite","writableRoots":[self.cwd.clone().unwrap_or_default()],"networkAccess":false})
         } else {json!({"type":"readOnly"})}
     }
-    fn project_ready(&self)->bool { self.ready && self.cwd.is_some() && !self.busy && !self.command_busy }
+    fn chat_mutation_pending(&self)->bool{self.pending.values().any(|(p,_)|matches!(p,Pending::ArchiveChat|Pending::RestoreChat|Pending::RenameChat|Pending::Logout))}
+    fn project_ready(&self)->bool { self.ready && self.cwd.is_some() && !self.busy && !self.command_busy && !self.chat_mutation_pending() }
     fn save(&mut self) {
         self.dirty=None;
         if let Err(e)=self.settings.save() {self.status=format!("Settings save failed: {e}");}
@@ -204,7 +205,7 @@ impl Space {
             Message::ArchiveCurrent if self.project_ready()&&!self.pending.values().any(|(p,_)|*p==Pending::ArchiveChat)=>{
                 if let Some(id)=self.thread.clone(){self.rpc(Pending::ArchiveChat,"thread/archive",json!({"threadId":id}));}
             }
-            Message::RestoreChat(id) if self.ready&&!self.busy&&!self.command_busy&&!self.pending.values().any(|(p,_)|*p==Pending::RestoreChat)=>{
+            Message::RestoreChat(id) if self.ready&&!self.busy&&!self.command_busy&&!self.chat_mutation_pending()=>{
                 if self.archived.iter().any(|t|t.id==id){self.rpc(Pending::RestoreChat,"thread/unarchive",json!({"threadId":id}));}
             }
             Message::RenameDraft(v)=>self.rename_draft=v,
@@ -281,10 +282,10 @@ impl Space {
             Message::CancelLogin=>{
                 if let Some(id)=self.login_id.clone() {self.rpc(Pending::CancelLogin,"account/login/cancel",json!({"loginId":id}));}
             }
-            Message::Logout if self.ready && !self.busy && !self.command_busy && self.login_id.is_none() && !self.pending.values().any(|(p,_)|*p==Pending::Login)=>{
+            Message::Logout if self.ready && !self.busy && !self.command_busy && !self.chat_mutation_pending() && self.login_id.is_none() && !self.pending.values().any(|(p,_)|*p==Pending::Login)=>{
                 self.rpc(Pending::Logout,"account/logout",json!({}));
             }
-            Message::UseProject if self.ready && !self.busy && !self.command_busy=>{
+            Message::UseProject if self.ready && !self.busy && !self.command_busy && !self.chat_mutation_pending()=>{
                 match std::fs::canonicalize(&self.project) {
                     Ok(p) if p.is_dir()=>{
                         let path=p.to_string_lossy().into_owned();
@@ -409,7 +410,7 @@ impl Space {
                 else {self.status="No trusted browser URL returned.".into();}
             }
             Pending::CancelLogin=>{self.login_id=None;self.auth_url=None;}
-            Pending::Logout=>{self.email.clear();self.workspace_name.clear();self.quota_windows.clear();self.archived.clear();self.archive_cursor=None;self.archive_loaded=false;self.plugins.clear();self.mcp_servers.clear();self.reset_chat();self.chats.clear();self.pending.retain(|_,(p,_)| *p!=Pending::List);self.auth_url=None;self.login_id=None;self.models.clear();self.model=None;self.effort=None;self.refresh();}
+            Pending::Logout=>{self.email.clear();self.workspace_name.clear();self.quota_windows.clear();self.archived.clear();self.archive_cursor=None;self.archive_loaded=false;self.plugins.clear();self.mcp_servers.clear();self.reset_chat();self.chats.clear();self.pending.retain(|_,(p,_)| !matches!(p,Pending::List|Pending::Archived|Pending::Plugins|Pending::Mcp|Pending::Account|Pending::Limits));self.auth_url=None;self.login_id=None;self.models.clear();self.model=None;self.effort=None;self.refresh();}
             Pending::Models=>{
                 self.models=r["data"].as_array().map(|a|a.iter().filter_map(|m|{
                     let id=m["model"].as_str().or_else(||m["id"].as_str())?;
@@ -474,7 +475,7 @@ impl Space {
             }
         }
     }
-    fn load_archive_now(&mut self){self.archive_append=false;self.rpc(Pending::Archived,"thread/list",json!({"archived":true,"limit":40,"currentAccountOnly":true}));}
+    fn load_archive_now(&mut self){self.pending.retain(|_,(p,_)|*p!=Pending::Archived);self.archive_append=false;self.rpc(Pending::Archived,"thread/list",json!({"archived":true,"limit":40,"currentAccountOnly":true}));}
     fn show_limits(&mut self,r:&Value) {
         let mut parts=vec![];self.quota_windows.clear();
         for k in ["primary","secondary"] {
