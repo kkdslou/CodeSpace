@@ -90,6 +90,7 @@ struct Space {
     accent_draft:String, base_draft:String,
     ui_theme:Theme, color_target:bool, picker_hsv:[f32;3], window_width:f32, compact_drawer:bool, transcript_limit:usize,
     section:Section, search:String, photo_path:String, photo_handle:Option<image::Handle>, photo_busy:bool, photo_dirty:bool, photo_changed:Option<Instant>, picker_busy:bool, update_busy:bool, update_status:String,
+    available_update:Option<updates::Release>, update_installed:bool, update_installing:bool, model_refresh_at:Instant, model_pages:Vec<Model>, model_default:Option<String>, model_cursor:Option<String>, model_page_count:usize,
 }
 impl Default for Space {
     fn default()->Self {
@@ -106,7 +107,7 @@ impl Default for Space {
             approvals:VecDeque::new(),proposed:HashMap::new(),prompt:String::new(),transcript:String::new(),output:String::new(),diff:String::new(),streamed:false,
             workspace_write:false,tab:Tab::Chat,command:String::new(),command_busy:false,dirty:None,
             email:String::new(),workspace_name:String::new(),quota_windows:vec![],archived:vec![],archive_cursor:None,archive_append:false,archive_loaded:false,rename_draft:String::new(),plugins:vec![],mcp_servers:vec![],integration_status:"Not loaded".into(),
-            accent_draft,base_draft,ui_theme,color_target:false,picker_hsv,window_width:1220.0,compact_drawer:false,transcript_limit:history_chunk,section:Section::Appearance,search:String::new(),photo_path:String::new(),photo_handle:None,photo_busy:false,photo_dirty:false,photo_changed:None,picker_busy:false,update_busy:false,update_status:"Check manually for new releases.".into() }
+            accent_draft,base_draft,ui_theme,color_target:false,picker_hsv,window_width:1220.0,compact_drawer:false,transcript_limit:history_chunk,section:Section::Appearance,search:String::new(),photo_path:String::new(),photo_handle:None,photo_busy:false,photo_dirty:false,photo_changed:None,picker_busy:false,update_busy:false,update_status:"Checking is enabled by default.".into(),available_update:None,update_installed:false,update_installing:false,model_refresh_at:Instant::now(),model_pages:vec![],model_default:None,model_cursor:None,model_page_count:0 }
     }
 }
 #[derive(Debug, Clone)]
@@ -119,14 +120,14 @@ enum Message {
     RestoreProject(bool), ShowEmail(bool), HistoryChunk(String), IdlePoll(String), LoadArchive(bool), ArchiveCurrent, RestoreChat(String), RenameDraft(String), RenameCurrent, RefreshPlugins, RefreshMcp, OpenConfig, ClearRecent, CopyDiagnostics,
     PanelColor(String), ButtonPadding(f32), BorderWidth(f32), PhotoSaturation(f32), RememberProjects(bool), ShowCopy(bool), ShowModelPicker(bool), ShowConsole(bool), Preset(String),
     Resize(f32), ToggleSidebar, ColorTarget(bool), ColorChannel(usize,f32), MoreHistory,
-    Startup, Section(Section), Search(String), Background(String), PhotoPath(String), Pick(bool), Picked(bool,Result<Option<String>,String>), ImportPhoto, Imported(Result<(),String>), PhotoRendered(Result<image::Handle,String>), Blur(f32), Dim(f32), RemovePhoto, AutoConnect(bool), ResetAppearance, CopyChat, OpenFolder, CheckUpdates, UpdateResult(Result<String,String>), OpenReleases,
+    Startup, Section(Section), Search(String), Background(String), PhotoPath(String), Pick(bool), Picked(bool,Result<Option<String>,String>), ImportPhoto, Imported(Result<(),String>), PhotoRendered(Result<image::Handle,String>), Blur(f32), Dim(f32), RemovePhoto, AutoConnect(bool), ResetAppearance, CopyChat, OpenFolder, CheckUpdates, UpdateResult(Result<Option<updates::Release>,String>), InstallUpdate, InstalledUpdate(Result<String,String>), AutoCheckUpdates(bool), AutoInstallUpdates(bool), PreviewUpdates(bool), AutoRefreshModels(bool), ModelRefresh, UpdateTimer, OpenReleases,
 }
 impl Space {
     fn subscription(&self)->Subscription<Message> {
         let tick=if self.session.is_some() || self.dirty.is_some() || self.photo_dirty {
             iced::time::every(Duration::from_millis(if self.busy||self.command_busy {60} else if self.dirty.is_some()||self.photo_dirty||!self.pending.is_empty(){200}else{self.settings.idle_poll_ms})).map(|_|Message::Tick)
         } else { Subscription::none() };
-        Subscription::batch([tick,iced::window::resize_events().map(|(_,size)|Message::Resize(size.width))])
+        Subscription::batch([tick,iced::window::resize_events().map(|(_,size)|Message::Resize(size.width)),iced::time::every(Duration::from_secs(60)).map(|_|Message::ModelRefresh),if self.settings.auto_check_updates&&!self.update_installed{iced::time::every(Duration::from_secs(3600)).map(|_|Message::UpdateTimer)}else{Subscription::none()}])
     }
     fn compact(&self)->bool { self.window_width / self.settings.ui_scale < 880.0 }
     fn sync_color(&mut self){
@@ -150,9 +151,15 @@ impl Space {
             self.pending.insert(id,(p,Instant::now()));true
         } else {false}
     }
+    fn refresh_models(&mut self){
+        if !self.ready||self.pending.values().any(|(p,_)|*p==Pending::Models){return;}
+        self.model_pages.clear();self.model_default=None;self.model_cursor=None;self.model_page_count=0;
+        self.model_refresh_at=Instant::now();
+        self.rpc(Pending::Models,"model/list",json!({"limit":100,"includeHidden":false}));
+    }
     fn refresh(&mut self) {
         self.rpc(Pending::Account,"account/read",json!({"refreshToken":false}));
-        self.rpc(Pending::Models,"model/list",json!({"limit":100,"includeHidden":false}));
+        self.refresh_models();
         self.rpc(Pending::Limits,"account/rateLimits/read",json!({}));
     }
     fn list(&mut self) {
@@ -175,7 +182,7 @@ impl Space {
         } else {json!({"type":"readOnly"})}
     }
     fn chat_mutation_pending(&self)->bool{self.pending.values().any(|(p,_)|matches!(p,Pending::ArchiveChat|Pending::RestoreChat|Pending::RenameChat|Pending::Logout))}
-    fn project_ready(&self)->bool { self.ready && self.cwd.is_some() && !self.busy && !self.command_busy && !self.chat_mutation_pending() }
+    fn project_ready(&self)->bool { self.ready && !self.update_installing && self.cwd.is_some() && !self.busy && !self.command_busy && !self.chat_mutation_pending() }
     fn save(&mut self) {
         self.dirty=None;
         if let Err(e)=self.settings.save() {self.status=format!("Settings save failed: {e}");}
@@ -238,7 +245,7 @@ impl Space {
             Message::OpenConfig=>{if let Some(path)=settings::file().and_then(|p|p.parent().map(|p|p.to_path_buf())){if let Err(e)=std::fs::create_dir_all(&path){self.status=e.to_string();}else{open_external(&path.to_string_lossy(),&mut self.status);}}}
             Message::ClearRecent=>{self.settings.recent.clear();self.save();self.status="Recent project list cleared.".into();}
             Message::CopyDiagnostics=>return iced::clipboard::write(format!("CodeSpace {}\nOS: {}\nArchitecture: {}\nEngine: {}\nTheme: {}\nModels available: {}\nLow power: {}\nWindow width: {:.0}",env!("CARGO_PKG_VERSION"),std::env::consts::OS,std::env::consts::ARCH,if self.ready{"connected"}else{"disconnected"},self.settings.background,self.models.len(),self.settings.low_power,self.window_width)),
-            Message::Startup=>{let mut tasks=vec![];if self.settings.auto_connect{tasks.push(Task::done(Message::Connect));}if self.settings.photo&&!self.settings.low_power{tasks.push(self.render_photo());}return Task::batch(tasks);}
+            Message::Startup=>{let mut tasks=vec![];if self.settings.auto_check_updates{tasks.push(Task::done(Message::CheckUpdates));}if self.settings.auto_connect{tasks.push(Task::done(Message::Connect));}if self.settings.photo&&!self.settings.low_power{tasks.push(self.render_photo());}return Task::batch(tasks);}
             Message::ButtonRadius(v)=>{self.settings.button_radius=v;self.dirty=Some(Instant::now());}
             Message::InputRadius(v)=>{self.settings.input_radius=v;self.dirty=Some(Instant::now());}
             Message::SidebarWidth(v)=>{self.settings.sidebar_width=v;self.dirty=Some(Instant::now());}
@@ -270,8 +277,19 @@ impl Space {
             Message::ResetAppearance if !self.photo_busy=>{if let Err(e)=appearance::remove(){self.status=e;return Task::none();}self.settings.background="White".into();self.settings.accent="Red".into();self.settings.opacity=0.96;self.settings.radius=14.0;self.settings.button_radius=12.0;self.settings.input_radius=12.0;self.settings.sidebar_width=248.0;self.settings.ui_scale=1.0;self.settings.chat_size=15.0;self.settings.spacing=12.0;self.settings.borders=true;self.settings.sidebar_visible=true;self.settings.photo_fit="Cover".into();self.settings.font_family="System".into();self.settings.show_status=false;self.settings.panel_color="Auto".into();self.settings.button_padding=9.0;self.settings.border_width=1.0;self.settings.photo_saturation=1.0;self.settings.show_copy=true;self.settings.show_model_picker=true;self.settings.show_console=true;self.accent_draft="#CC2335".into();self.base_draft="#F8F9FB".into();self.settings.blur=0.0;self.settings.dim=0.0;self.settings.low_power=false;self.settings.photo=false;self.photo_handle=None;self.sync_color();self.save();}
             Message::CopyChat=>return iced::clipboard::write(self.transcript.clone()),
             Message::OpenFolder=>{if let Some(p)=&self.cwd{open_external(p,&mut self.status);}}
-            Message::CheckUpdates if !self.update_busy=>{self.update_busy=true;self.update_status="Checking…".into();return Task::perform(async{tokio::task::spawn_blocking(updates::check).await.map_err(|e|e.to_string()).and_then(|r|r)},Message::UpdateResult);}
-            Message::UpdateResult(r)=>{self.update_busy=false;self.update_status=r.unwrap_or_else(|e|e);}
+            Message::AutoCheckUpdates(v)=>{self.settings.auto_check_updates=v;if !v{self.settings.auto_install_updates=false;}self.save();if v{return Task::done(Message::CheckUpdates);}}
+            Message::AutoInstallUpdates(v)=>{self.settings.auto_install_updates=v;self.save();if v&&self.available_update.is_some(){return Task::done(Message::InstallUpdate);}}
+            Message::PreviewUpdates(v) if !self.update_busy=>{self.settings.preview_updates=v;self.available_update=None;self.save();return Task::done(Message::CheckUpdates);}
+            Message::AutoRefreshModels(v)=>{self.settings.auto_refresh_models=v;self.save();if v{self.refresh_models();}}
+            Message::ModelRefresh=>{if self.settings.auto_refresh_models&&self.model_refresh_at.elapsed()>=Duration::from_secs(300)&&!self.busy&&!self.command_busy{self.refresh_models();}if self.settings.auto_install_updates&&self.available_update.is_some()&&!self.busy&&!self.command_busy&&!self.update_busy&&!self.update_installed&&!self.chat_mutation_pending(){return Task::done(Message::InstallUpdate);}}
+            Message::UpdateTimer=>return Task::done(Message::CheckUpdates),
+            Message::CheckUpdates if !self.update_busy&&!self.update_installed=>{self.update_busy=true;self.update_status="Checking…".into();let preview=self.settings.preview_updates;return Task::perform(async move{tokio::task::spawn_blocking(move||updates::check(preview)).await.map_err(|e|e.to_string()).and_then(|r|r)},Message::UpdateResult);}
+            Message::UpdateResult(r)=>{self.update_busy=false;match r{Ok(Some(v))=>{self.update_status=format!("Version {} is available.",v.version);self.available_update=Some(v);if self.settings.auto_install_updates&&!self.busy&&!self.command_busy&&!self.chat_mutation_pending(){return Task::done(Message::InstallUpdate);}},Ok(None)=>{self.available_update=None;self.update_status="No newer verified release found.".into();},Err(e)=>{self.available_update=None;self.update_status=e;}}}
+            Message::InstallUpdate if !self.update_busy&&!self.update_installed&&!self.busy&&!self.command_busy&&!self.chat_mutation_pending()=>{
+                if let Some(release)=self.available_update.take(){self.update_busy=true;self.update_installing=true;self.update_status=format!("Downloading and verifying {}…",release.version);return Task::perform(async move{tokio::task::spawn_blocking(move||updates::install(release)).await.map_err(|e|e.to_string()).and_then(|r|r)},Message::InstalledUpdate);}
+            }
+            Message::InstalledUpdate(r)=>{self.update_busy=false;self.update_installing=false;match r{Ok(v)=>{self.update_installed=true;self.update_status=v;},Err(e)=>self.update_status=format!("Update failed: {e}")}}
+
             Message::OpenReleases=>open_external(updates::RELEASES,&mut self.status),
             Message::Binary(v) if self.session.is_none()=>{self.settings.binary=v;self.dirty=Some(Instant::now());}
             Message::Project(v)=>self.project=v,
@@ -279,7 +297,7 @@ impl Space {
             Message::Connect if self.session.is_none()=>{
                 self.session=Some(codex::Session::start(self.settings.binary.clone()));
                 self.status="Connecting…".into();
-                self.rpc(Pending::Init,"initialize",json!({"clientInfo":{"name":"codespace","title":"CodeSpace","version":"0.11.0"}}));
+                self.rpc(Pending::Init,"initialize",json!({"clientInfo":{"name":"codespace","title":"CodeSpace","version":"0.12.0"}}));
             }
             Message::Disconnect=>{self.disconnect();self.status="Disconnected.".into();}
             Message::Refresh if self.ready && !self.busy=>{self.refresh();self.list();}
@@ -425,18 +443,25 @@ impl Space {
                 else {self.status="No trusted browser URL returned.".into();}
             }
             Pending::CancelLogin=>{self.login_id=None;self.auth_url=None;}
-            Pending::Logout=>{self.email.clear();self.workspace_name.clear();self.quota_windows.clear();self.archived.clear();self.archive_cursor=None;self.archive_loaded=false;self.plugins.clear();self.mcp_servers.clear();self.reset_chat();self.chats.clear();self.pending.retain(|_,(p,_)| !matches!(p,Pending::List|Pending::Archived|Pending::Plugins|Pending::Mcp|Pending::Account|Pending::Limits));self.auth_url=None;self.login_id=None;self.models.clear();self.model=None;self.effort=None;self.refresh();}
+            Pending::Logout=>{self.email.clear();self.workspace_name.clear();self.quota_windows.clear();self.archived.clear();self.archive_cursor=None;self.archive_loaded=false;self.plugins.clear();self.mcp_servers.clear();self.reset_chat();self.chats.clear();self.pending.retain(|_,(p,_)| !matches!(p,Pending::List|Pending::Archived|Pending::Plugins|Pending::Mcp|Pending::Account|Pending::Limits|Pending::Models));self.auth_url=None;self.login_id=None;self.models.clear();self.model=None;self.effort=None;self.refresh();}
             Pending::Models=>{
-                self.models=r["data"].as_array().map(|a|a.iter().filter_map(|m|{
-                    let id=m["model"].as_str().or_else(||m["id"].as_str())?;
-                    if m["hidden"].as_bool()==Some(true){return None;}
+                if let Some(items)=r["data"].as_array(){for m in items{
+                    let Some(id)=m["model"].as_str().or_else(||m["id"].as_str())else{continue;};
+                    if m["hidden"].as_bool()==Some(true)||self.model_pages.iter().any(|p|p.id==id){continue;}
+                    if m["isDefault"].as_bool()==Some(true){self.model_default=Some(id.into());}
                     let efforts=m["supportedReasoningEfforts"].as_array().map(|a|a.iter().filter_map(|e|e["reasoningEffort"].as_str().map(str::to_owned)).collect()).unwrap_or_default();
-                    Some(Model{id:id.into(),label:m["displayName"].as_str().unwrap_or(id).into(),efforts,default:field(m,"defaultReasoningEffort").into()})
-                }).collect()).unwrap_or_default();
-                let previous=self.model.as_ref().map(|m|m.id.clone()).or_else(||self.settings.model_id.clone());
-                self.model=self.models.iter().find(|m|Some(&m.id)==previous.as_ref()).cloned()
-                    .or_else(||self.models.iter().find(|m|r["data"].as_array().is_some_and(|a|a.iter().any(|v|v["model"].as_str()==Some(m.id.as_str()) && v["isDefault"].as_bool()==Some(true)))).cloned());
-                self.effort=self.model.as_ref().and_then(|m|self.settings.effort.clone().filter(|e|m.efforts.contains(e)).or_else(||Some(m.default.clone()).filter(|s|!s.is_empty())));
+                    self.model_pages.push(Model{id:id.into(),label:m["displayName"].as_str().unwrap_or(id).into(),efforts,default:field(m,"defaultReasoningEffort").into()});
+                }}
+                self.model_page_count+=1;
+                if let Some(cursor)=r["nextCursor"].as_str(){
+                    if self.model_page_count<10&&self.model_cursor.as_deref()!=Some(cursor){self.model_cursor=Some(cursor.into());if self.rpc(Pending::Models,"model/list",json!({"limit":100,"includeHidden":false,"cursor":cursor})){return;}}
+                }
+                if r["data"].is_array(){
+                    self.models=std::mem::take(&mut self.model_pages);
+                    let previous=self.model.as_ref().map(|m|m.id.clone()).or_else(||self.settings.model_id.clone());
+                    self.model=self.models.iter().find(|m|Some(&m.id)==previous.as_ref()).cloned().or_else(||self.models.iter().find(|m|Some(&m.id)==self.model_default.as_ref()).cloned());
+                    self.effort=self.model.as_ref().and_then(|m|self.settings.effort.clone().filter(|e|m.efforts.contains(e)).or_else(||Some(m.default.clone()).filter(|s|!s.is_empty())));
+                }
             }
             Pending::Limits=>self.show_limits(&r["rateLimits"]),
             Pending::List=>{
@@ -685,7 +710,7 @@ impl Space {
             Section::Models=>{
                 let efforts=self.model.as_ref().map(|m|m.efforts.clone()).unwrap_or_default();
                 let mut refresh=self.btn("Refresh models");if self.ready&&!self.busy{refresh=refresh.on_press(Message::Refresh);}
-                let mut body=column![text("Models & reasoning").size(26),text("Default model").size(14),self.pick(self.models.clone(),self.model.clone(),Message::Model).placeholder("Engine default").width(Length::Fill),text("Reasoning effort").size(14),self.pick(efforts,self.effort.clone(),Message::Effort).placeholder("Default").width(Length::Fill),refresh,text(format!("{} models reported by the engine",self.models.len())).size(13)].spacing(12);
+                let mut body=column![text("Models & reasoning").size(26),checkbox("Refresh models every 5 minutes while connected",self.settings.auto_refresh_models).on_toggle(Message::AutoRefreshModels),text("Default model").size(14),self.pick(self.models.clone(),self.model.clone(),Message::Model).placeholder("Engine default").width(Length::Fill),text("Reasoning effort").size(14),self.pick(efforts,self.effort.clone(),Message::Effort).placeholder("Default").width(Length::Fill),refresh,text(format!("{} models reported by the engine",self.models.len())).size(13)].spacing(12);
                 for model in &self.models{body=body.push(self.panel(column![text(&model.label).size(16),text(model.efforts.join(" · ")).size(12)].spacing(4),Length::Fill));}
                 body.into()
             }
@@ -754,10 +779,10 @@ impl Space {
                 checkbox("Allow changes inside selected project (network off)",self.workspace_write).on_toggle(Message::Write),
                 text("Read-only by default. Workspace write access must be enabled for each session. Unsupported escalation requests are declined.").size(13)].spacing(14).into(),
             Section::Updates=>{
-                let mut check=self.btn("Check for updates");if !self.update_busy{check=check.on_press(Message::CheckUpdates);}
-                column![text("Updates").size(26),text(concat!("CodeSpace ",env!("CARGO_PKG_VERSION"))).size(19),text("Preview channel").size(13),
-                    text(&self.update_status).size(15),row![check,self.btn("Open releases").style(self.button_style(1)).on_press(Message::OpenReleases)].spacing(8),
-                    text("Update discovery is ready. Automatic download, signature verification and replacement are not enabled yet.").size(13)].spacing(16).into()
+                let mut check=self.btn("Check for updates");if !self.update_busy&&!self.update_installed{check=check.on_press(Message::CheckUpdates);}let mut install=self.btn("Download & install");if self.available_update.is_some()&&!self.update_busy&&!self.busy&&!self.command_busy&&!self.chat_mutation_pending(){install=install.on_press(Message::InstallUpdate);}
+                column![text("Updates").size(26),text(concat!("CodeSpace ",env!("CARGO_PKG_VERSION"))).size(19),text(if self.settings.preview_updates{"Preview channel"}else{"Stable channel"}).size(13),checkbox("Check automatically at launch and every hour",self.settings.auto_check_updates).on_toggle(Message::AutoCheckUpdates),checkbox("Install updates automatically when idle",self.settings.auto_install_updates).on_toggle(Message::AutoInstallUpdates),checkbox("Include preview releases",self.settings.preview_updates).on_toggle(Message::PreviewUpdates),
+                    text(&self.update_status).size(15),row![check,install,self.btn("Open releases").style(self.button_style(1)).on_press(Message::OpenReleases)].spacing(8).wrap(),
+                    text("Updates use HTTPS and the GitHub asset SHA-256 digest. The previous AppImage is retained. Restart manually after installation; no sudo. Automatic installation is opt-in.").size(13)].spacing(16).into()
             }
         };
         let content=self.panel(scrollable(body).height(Length::Fill),Length::Fill).height(Length::Fill);
