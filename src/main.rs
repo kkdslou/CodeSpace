@@ -45,11 +45,10 @@ fn open_external(path:&str,status:&mut String){match Command::new("xdg-open").ar
 impl Drop for Space {fn drop(&mut self){if self.dirty.is_some(){let _=self.settings.save();}}}
 fn main() -> iced::Result {
     iced::application("CodeSpace", Space::update, Space::view)
-        .theme(|s: &Space| appearance::theme(&s.settings))
+        .theme(|s: &Space| s.ui_theme.clone())
         .subscription(Space::subscription)
         .scale_factor(|s:&Space|f64::from(s.settings.ui_scale))
-        .window_size((1220.0, 800.0))
-        .transparent(true)
+        .window(iced::window::Settings{size:iced::Size::new(1220.0,800.0),min_size:Some(iced::Size::new(420.0,340.0)),..Default::default()})
         .style(|s: &Space, _| iced::application::Appearance {
             background_color: appearance::base(&s.settings.background),
             text_color: if appearance::dark(&s.settings.background) {Color::WHITE}else{Color::from_rgb8(29,33,41)},
@@ -84,20 +83,23 @@ struct Space {
     prompt:String, transcript:String, output:String, diff:String, streamed:bool,
     workspace_write:bool, tab:Tab, command:String, command_busy:bool, dirty:Option<Instant>,
     accent_draft:String, base_draft:String,
+    ui_theme:Theme, color_target:bool, picker_hsv:[f32;3], window_width:f32, compact_drawer:bool, transcript_limit:usize,
     section:Section, search:String, photo_path:String, photo_handle:Option<image::Handle>, photo_busy:bool, photo_dirty:bool, photo_changed:Option<Instant>, picker_busy:bool, update_busy:bool, update_status:String,
 }
 impl Default for Space {
     fn default()->Self {
         let settings=Settings::load();
         let project=settings.recent.first().cloned().unwrap_or_default();
-        let accent_draft=if settings.accent.starts_with('#'){settings.accent.clone()}else{"#CC2335".into()};
-        let base_draft=if settings.background.starts_with('#'){settings.background.clone()}else{"#F8F9FB".into()};
+        let accent_draft=appearance::hex_string(appearance::accent(&settings.accent));
+        let base_draft=appearance::hex_string(appearance::base(&settings.background));
+        let ui_theme=appearance::theme(&settings);
+        let picker_hsv=appearance::hsv(appearance::accent(&settings.accent));
         Self {settings, project, cwd:None, session:None, next:1, pending:HashMap::new(), ready:false,
             status:"Start the local Codex engine.".into(), account:"Not connected".into(), auth_url:None, login_id:None, limits:"Unavailable".into(),
             models:vec![],model:None,effort:None,chats:vec![],thread:None,turn:None,busy:false,
             approvals:VecDeque::new(),proposed:HashMap::new(),prompt:String::new(),transcript:String::new(),output:String::new(),diff:String::new(),streamed:false,
             workspace_write:false,tab:Tab::Chat,command:String::new(),command_busy:false,dirty:None,
-            accent_draft,base_draft,section:Section::Appearance,search:String::new(),photo_path:String::new(),photo_handle:None,photo_busy:false,photo_dirty:false,photo_changed:None,picker_busy:false,update_busy:false,update_status:"Check manually for new releases.".into() }
+            accent_draft,base_draft,ui_theme,color_target:false,picker_hsv,window_width:1220.0,compact_drawer:false,transcript_limit:24000,section:Section::Appearance,search:String::new(),photo_path:String::new(),photo_handle:None,photo_busy:false,photo_dirty:false,photo_changed:None,picker_busy:false,update_busy:false,update_status:"Check manually for new releases.".into() }
     }
 }
 #[derive(Debug, Clone)]
@@ -107,13 +109,23 @@ enum Message {
     Prompt(String), Send, Stop, Approve(Value,bool), Tab(Tab), Command(String), RunCommand,
     Opacity(f32), Radius(f32), Accent(String), LowPower(bool), Save,
     ButtonRadius(f32), InputRadius(f32), SidebarWidth(f32), UiScale(f32), ChatSize(f32), Spacing(f32), Borders(bool), SidebarVisible(bool), PhotoFit(String), FontFamily(String), ShowStatus(bool), AccentDraft(String), BaseDraft(String), ApplyAccent, ApplyBase,
+    Resize(f32), ToggleSidebar, ColorTarget(bool), ColorChannel(usize,f32), MoreHistory,
     Startup, Section(Section), Search(String), Background(String), PhotoPath(String), Pick(bool), Picked(bool,Result<Option<String>,String>), ImportPhoto, Imported(Result<(),String>), PhotoRendered(Result<image::Handle,String>), Blur(f32), Dim(f32), RemovePhoto, AutoConnect(bool), ResetAppearance, CopyChat, OpenFolder, CheckUpdates, UpdateResult(Result<String,String>), OpenReleases,
 }
 impl Space {
     fn subscription(&self)->Subscription<Message> {
-        if self.session.is_some() || self.dirty.is_some() || self.photo_dirty {
-            iced::time::every(Duration::from_millis(if self.busy {60} else {250})).map(|_|Message::Tick)
-        } else { Subscription::none() }
+        let tick=if self.session.is_some() || self.dirty.is_some() || self.photo_dirty {
+            iced::time::every(Duration::from_millis(if self.busy||self.command_busy {60} else if self.dirty.is_some()||self.photo_dirty||!self.pending.is_empty(){200}else{500})).map(|_|Message::Tick)
+        } else { Subscription::none() };
+        Subscription::batch([tick,iced::window::resize_events().map(|(_,size)|Message::Resize(size.width))])
+    }
+    fn compact(&self)->bool { self.window_width / self.settings.ui_scale < 880.0 }
+    fn sync_color(&mut self){
+        self.accent_draft=appearance::hex_string(appearance::accent(&self.settings.accent));
+        self.base_draft=appearance::hex_string(appearance::base(&self.settings.background));
+        self.picker_hsv=appearance::hsv(if self.color_target{appearance::base(&self.settings.background)}else{appearance::accent(&self.settings.accent)});
+        self.ui_theme=appearance::theme(&self.settings);
+        self.dirty=Some(Instant::now());
     }
     fn send_raw(&mut self,value:Value)->bool {
         match self.session.as_ref().map(|s|s.send(value)) {
@@ -140,7 +152,7 @@ impl Space {
         }
     }
     fn reset_chat(&mut self) {
-        self.thread=None;self.turn=None;self.transcript.clear();self.output.clear();self.diff.clear();
+        self.thread=None;self.turn=None;self.transcript_limit=24000;self.transcript.clear();self.output.clear();self.diff.clear();
         self.approvals.clear();self.proposed.clear();self.streamed=false;self.busy=false;
     }
     fn disconnect(&mut self) {
@@ -166,6 +178,11 @@ impl Space {
     }
     fn update(&mut self,message:Message)->Task<Message> {
         match message {
+            Message::Resize(width)=>{let was=self.compact();self.window_width=width;if was!=self.compact(){self.compact_drawer=false;}}
+            Message::ToggleSidebar=>{if self.compact(){self.compact_drawer=!self.compact_drawer;}else{self.settings.sidebar_visible=!self.settings.sidebar_visible;self.dirty=Some(Instant::now());}}
+            Message::ColorTarget(v)=>{self.color_target=v;self.picker_hsv=appearance::hsv(if v{appearance::base(&self.settings.background)}else{appearance::accent(&self.settings.accent)});}
+            Message::ColorChannel(i,v)=>{if i<3{self.picker_hsv[i]=v;let hex=appearance::hex_string(appearance::from_hsv(self.picker_hsv));if self.color_target{self.base_draft=hex;}else{self.accent_draft=hex;}}}
+            Message::MoreHistory=>self.transcript_limit=(self.transcript_limit+24000).min(MAX_TEXT),
             Message::Startup=>{let mut tasks=vec![];if self.settings.auto_connect{tasks.push(Task::done(Message::Connect));}if self.settings.photo&&!self.settings.low_power{tasks.push(self.render_photo());}return Task::batch(tasks);}
             Message::ButtonRadius(v)=>{self.settings.button_radius=v;self.dirty=Some(Instant::now());}
             Message::InputRadius(v)=>{self.settings.input_radius=v;self.dirty=Some(Instant::now());}
@@ -178,13 +195,13 @@ impl Space {
             Message::PhotoFit(v)=>{self.settings.photo_fit=v;self.save();}
             Message::FontFamily(v)=>{self.settings.font_family=v;self.save();}
             Message::ShowStatus(v)=>{self.settings.show_status=v;self.save();}
-            Message::AccentDraft(v)=>self.accent_draft=v,
-            Message::BaseDraft(v)=>self.base_draft=v,
-            Message::ApplyAccent=>{if appearance::hex(&self.accent_draft).is_some(){self.settings.accent=self.accent_draft.clone();self.save();}else{self.status="Use a color in #RRGGBB format.".into();}}
-            Message::ApplyBase=>{if appearance::hex(&self.base_draft).is_some(){self.settings.background=self.base_draft.clone();self.save();}else{self.status="Use a color in #RRGGBB format.".into();}}
-            Message::Section(s)=>{self.section=s;self.tab=Tab::Settings;},
+            Message::AccentDraft(v)=>{if !self.color_target{if let Some(c)=appearance::hex(&v){self.picker_hsv=appearance::hsv(c);}}self.accent_draft=v;},
+            Message::BaseDraft(v)=>{if self.color_target{if let Some(c)=appearance::hex(&v){self.picker_hsv=appearance::hsv(c);}}self.base_draft=v;},
+            Message::ApplyAccent=>{if appearance::hex(&self.accent_draft).is_some(){self.settings.accent=self.accent_draft.clone();self.sync_color();}else{self.status="Use a color in #RRGGBB format.".into();}}
+            Message::ApplyBase=>{if appearance::hex(&self.base_draft).is_some(){self.settings.background=self.base_draft.clone();self.sync_color();}else{self.status="Use a color in #RRGGBB format.".into();}}
+            Message::Section(s)=>{self.section=s;self.tab=Tab::Settings;self.compact_drawer=false;},
             Message::Search(s)=>self.search=s,
-            Message::Background(s)=>{self.settings.background=s;self.save();}
+            Message::Background(s)=>{self.settings.background=s;self.sync_color();}
             Message::PhotoPath(s)=>self.photo_path=s,
             Message::Pick(folder) if !self.picker_busy=>{self.picker_busy=true;return Task::perform(async move{tokio::task::spawn_blocking(move||appearance::choose(folder)).await.map_err(|e|e.to_string()).and_then(|r|r)},move |r|Message::Picked(folder,r));}
             Message::Picked(folder,r)=>{self.picker_busy=false;match r{Ok(Some(path)) if folder=>{self.project=path;return Task::done(Message::UseProject);},Ok(Some(path))=>{self.photo_path=path;return Task::done(Message::ImportPhoto);},Ok(None)=>{},Err(e)=>self.status=e}}
@@ -195,7 +212,7 @@ impl Space {
             Message::Dim(v)=>{self.settings.dim=v;self.dirty=Some(Instant::now());self.photo_dirty=true;self.photo_changed=Some(Instant::now());}
             Message::RemovePhoto if !self.photo_busy=>{match appearance::remove(){Ok(())=>{self.settings.photo=false;self.photo_handle=None;self.save();},Err(e)=>self.status=e}}
             Message::AutoConnect(v)=>{self.settings.auto_connect=v;self.save();}
-            Message::ResetAppearance if !self.photo_busy=>{if let Err(e)=appearance::remove(){self.status=e;return Task::none();}self.settings.background="White".into();self.settings.accent="Red".into();self.settings.opacity=0.96;self.settings.radius=14.0;self.settings.button_radius=12.0;self.settings.input_radius=12.0;self.settings.sidebar_width=248.0;self.settings.ui_scale=1.0;self.settings.chat_size=15.0;self.settings.spacing=12.0;self.settings.borders=true;self.settings.sidebar_visible=true;self.settings.photo_fit="Cover".into();self.settings.font_family="System".into();self.settings.show_status=false;self.accent_draft="#CC2335".into();self.base_draft="#F8F9FB".into();self.settings.blur=0.0;self.settings.dim=0.0;self.settings.low_power=false;self.settings.photo=false;self.photo_handle=None;self.save();}
+            Message::ResetAppearance if !self.photo_busy=>{if let Err(e)=appearance::remove(){self.status=e;return Task::none();}self.settings.background="White".into();self.settings.accent="Red".into();self.settings.opacity=0.96;self.settings.radius=14.0;self.settings.button_radius=12.0;self.settings.input_radius=12.0;self.settings.sidebar_width=248.0;self.settings.ui_scale=1.0;self.settings.chat_size=15.0;self.settings.spacing=12.0;self.settings.borders=true;self.settings.sidebar_visible=true;self.settings.photo_fit="Cover".into();self.settings.font_family="System".into();self.settings.show_status=false;self.accent_draft="#CC2335".into();self.base_draft="#F8F9FB".into();self.settings.blur=0.0;self.settings.dim=0.0;self.settings.low_power=false;self.settings.photo=false;self.photo_handle=None;self.sync_color();self.save();}
             Message::CopyChat=>return iced::clipboard::write(self.transcript.clone()),
             Message::OpenFolder=>{if let Some(p)=&self.cwd{open_external(p,&mut self.status);}}
             Message::CheckUpdates if !self.update_busy=>{self.update_busy=true;self.update_status="Checking…".into();return Task::perform(async{tokio::task::spawn_blocking(updates::check).await.map_err(|e|e.to_string()).and_then(|r|r)},Message::UpdateResult);}
@@ -207,7 +224,7 @@ impl Space {
             Message::Connect if self.session.is_none()=>{
                 self.session=Some(codex::Session::start(self.settings.binary.clone()));
                 self.status="Connecting…".into();
-                self.rpc(Pending::Init,"initialize",json!({"clientInfo":{"name":"codespace","title":"CodeSpace","version":"0.8.0"}}));
+                self.rpc(Pending::Init,"initialize",json!({"clientInfo":{"name":"codespace","title":"CodeSpace","version":"0.9.0"}}));
             }
             Message::Disconnect=>{self.disconnect();self.status="Disconnected.".into();}
             Message::Refresh if self.ready && !self.busy=>{self.refresh();self.list();}
@@ -236,19 +253,19 @@ impl Space {
                             self.reset_chat();self.chats.clear();self.pending.retain(|_,(p,_)| *p!=Pending::List);self.cwd=Some(path.clone());
                             self.workspace_write=false;
                         }
-                        self.project=path.clone();self.settings.remember(path);self.dirty=Some(Instant::now());self.list();
+                        self.compact_drawer=false;self.project=path.clone();self.settings.remember(path);self.dirty=Some(Instant::now());self.list();
                         self.status="Project selected. Start or resume a chat.".into();
                     }
                     _=>self.status="Select an existing directory.".into()
                 }
             }
             Message::NewChat if self.project_ready()=>{
-                self.reset_chat();
+                self.compact_drawer=false;self.tab=Tab::Chat;self.reset_chat();
                 let params=json!({"cwd":self.cwd,"sandbox":"read-only","approvalPolicy":"never"});
                 self.busy=self.rpc(Pending::New,"thread/start",params);
             }
             Message::SelectChat(chat) if self.project_ready()=>{
-                self.reset_chat();
+                self.compact_drawer=false;self.tab=Tab::Chat;self.reset_chat();
                 self.busy=self.rpc(Pending::Resume,"thread/resume",json!({"threadId":chat.id,"cwd":self.cwd,"sandbox":"read-only","approvalPolicy":"never"}));
             }
             Message::Model(v) if !self.busy=>{self.effort=Some(v.default.clone()).filter(|s|!s.is_empty());self.settings.model_id=Some(v.id.clone());self.settings.effort=self.effort.clone();self.model=Some(v);self.save();}
@@ -279,7 +296,7 @@ impl Space {
                     }
                 }
             }
-            Message::Tab(v)=>self.tab=v,
+            Message::Tab(v)=>{self.tab=v;self.compact_drawer=false;},
             Message::Command(v)=>self.command=v,
             Message::RunCommand if self.project_ready() && !self.command.trim().is_empty()=>{
                 // No implicit shell, no elevation, no network, no writable roots.
@@ -291,13 +308,15 @@ impl Space {
             }
             Message::Opacity(v)=>{self.settings.opacity=v;self.dirty=Some(Instant::now());}
             Message::Radius(v)=>{self.settings.radius=v;self.dirty=Some(Instant::now());}
-            Message::Accent(v)=>{self.settings.accent=v;self.dirty=Some(Instant::now());}
+            Message::Accent(v)=>{self.settings.accent=v;self.sync_color();}
             Message::LowPower(v)=>{self.settings.low_power=v;self.save();if v{self.photo_handle=None;}else if self.settings.photo {self.photo_dirty=true;self.photo_changed=Some(Instant::now());}}
             Message::Save=>self.save(),
             Message::Tick=>{
                 if self.dirty.is_some_and(|t|t.elapsed()>Duration::from_millis(350)){self.save();}
                 if self.photo_dirty && !self.photo_busy && self.photo_changed.is_some_and(|t|t.elapsed()>Duration::from_millis(300)){return self.render_photo();}
+                let budget=Instant::now();
                 for _ in 0..128 {
+                    if budget.elapsed()>Duration::from_millis(4){break;}
                     let event=match &self.session {Some(s)=>s.events.try_recv(),None=>break};
                     match event {
                         Ok(codex::Event::Frame(v))=>self.frame(v),
@@ -477,7 +496,9 @@ impl Space {
         let radius=self.settings.button_radius;
         move |theme,status| {
             let mut s=match kind{1=>button::secondary(theme,status),2=>button::text(theme,status),_=>button::primary(theme,status)};
-            s.border.radius=radius.into();s
+            s.border.radius=radius.into();
+            if kind==0 && status!=button::Status::Disabled {if let Some(iced::Background::Color(c))=s.background{s.text_color=appearance::contrast_text(c);}}
+            s
         }
     }
     fn btn<'a>(&self,content:impl Into<Element<'a,Message>>)->iced::widget::Button<'a,Message>{
@@ -501,9 +522,10 @@ impl Space {
     fn panel<'a>(&self,content:impl Into<Element<'a,Message>>,width:Length)->iced::widget::Container<'a,Message> {
         let radius=self.settings.radius;let border_width=if self.settings.borders{1.0}else{0.0};
         let dark=appearance::dark(&self.settings.background);
+        let surface=appearance::surface(&self.settings.background);
         let alpha=if self.settings.low_power {1.0}else{self.settings.opacity};
         container(content).padding(self.settings.spacing+4.0).width(width).style(move |_|container::Style{
-            background:Some(if dark {Color::from_rgba(0.14,0.15,0.18,alpha)}else{Color::from_rgba(1.0,1.0,1.0,alpha)}.into()),
+            background:Some(Color::from_rgba(surface.r,surface.g,surface.b,alpha).into()),
             border:iced::Border{radius:radius.into(),width:border_width,color:if dark{Color::from_rgb8(61,65,72)}else{Color::from_rgb8(226,229,235)}},
             ..Default::default()
         })
@@ -530,8 +552,35 @@ impl Space {
         if self.auth_url.is_some(){content=content.push(row![self.btn("Continue in browser").on_press(Message::OpenLogin),self.btn("Cancel").style(self.button_style(1)).on_press(Message::CancelLogin)].spacing(8));}
         content.into()
     }
+    fn swatch<'a>(&self,hex:&'a str)->iced::widget::Button<'a,Message>{
+        let color=appearance::hex(hex).unwrap_or(Color::BLACK);
+        let active=if self.color_target{&self.base_draft}else{&self.accent_draft};
+        let selected=active.eq_ignore_ascii_case(hex);
+        let target=self.color_target;
+        button(text(if selected{"✓"}else{" "}).size(15)).width(Length::Fixed(34.0)).height(Length::Fixed(34.0)).padding(0)
+            .style(move |theme:&Theme,_|{
+                button::Style{background:Some(color.into()),text_color:appearance::contrast_text(color),border:iced::Border{radius:9.0.into(),width:if selected{2.0}else{1.0},color:if selected{theme.palette().text}else{Color::from_rgba(0.5,0.5,0.5,0.5)}},..Default::default()}
+            }).on_press(if target{Message::Background(hex.into())}else{Message::Accent(hex.into())})
+    }
+    fn color_picker(&self)->Element<'_,Message>{
+        let mut palette=row![].spacing(6);
+        for hex in ["#CC2335","#F43F5E","#F97316","#FACC15","#16A34A","#14B8A6","#06B6D4","#2563EB","#7C3AED","#A855F7","#52525B","#FFFFFF","#000000"]{palette=palette.push(self.swatch(hex));}
+        let [h,s,v]=self.picker_hsv;
+        let color=appearance::from_hsv(self.picker_hsv);
+        let preview=container(text(appearance::hex_string(color)).size(15).color(appearance::contrast_text(color))).center_x(Length::Fill).padding(12).style(move |_|container::Style{background:Some(color.into()),border:iced::Border{radius:10.0.into(),width:1.0,color:Color::from_rgba(0.5,0.5,0.5,0.5)},..Default::default()});
+        let hex=if self.color_target{&self.base_draft}else{&self.accent_draft};
+        let input=if self.color_target{self.input("#RRGGBB",hex).on_input(Message::BaseDraft).on_submit(Message::ApplyBase)}else{self.input("#RRGGBB",hex).on_input(Message::AccentDraft).on_submit(Message::ApplyAccent)};
+        column![row![self.btn("Accent").style(self.button_style(if self.color_target{2}else{0})).on_press(Message::ColorTarget(false)),self.btn("Background").style(self.button_style(if self.color_target{0}else{2})).on_press(Message::ColorTarget(true))].spacing(6),
+            palette.wrap(),
+            preview,
+            text(format!("Hue · {:.0}°",h)).size(13),slider(0.0..=360.0,h,|v|Message::ColorChannel(0,v)).step(1.0),
+            text(format!("Saturation · {:.0}%",s*100.0)).size(13),slider(0.0..=1.0,s,|v|Message::ColorChannel(1,v)).step(0.01),
+            text(format!("Brightness · {:.0}%",v*100.0)).size(13),slider(0.0..=1.0,v,|v|Message::ColorChannel(2,v)).step(0.01),
+            row![input.width(Length::Fill),self.btn("Apply").on_press(if self.color_target{Message::ApplyBase}else{Message::ApplyAccent})].spacing(8)
+        ].spacing(8).into()
+    }
     fn settings_view(&self)->Element<'_,Message>{
-        let options=row![self.section_button("Appearance",Section::Appearance),self.section_button("Account",Section::Account),self.section_button("Workspace",Section::Workspace),self.section_button("Updates",Section::Updates)].spacing(8);
+        let options=row![self.section_button("Appearance",Section::Appearance),self.section_button("Account",Section::Account),self.section_button("Workspace",Section::Workspace),self.section_button("Updates",Section::Updates)].spacing(8).wrap();
         let body:Element<'_,Message>=match self.section{
             Section::Account=>self.account_view(),
             Section::Appearance=>{
@@ -539,10 +588,10 @@ impl Space {
                 let mut import=self.btn("Apply photo");if !self.photo_busy&&!self.photo_path.trim().is_empty(){import=import.on_press(Message::ImportPhoto);}
                 let mut remove=self.btn("Remove photo").style(self.button_style(1));if !self.photo_busy{remove=remove.on_press(Message::RemovePhoto);}
                 column![text("Appearance").size(26),text("Colors").size(17),
-                    row![column![text("Accent").size(13),self.pick(["Red","Blue","Purple","Green","Orange","Silver"].map(str::to_owned).to_vec(),Some(self.settings.accent.clone()).filter(|s|!s.starts_with('#')),Message::Accent).width(Length::Fill)].spacing(6).width(Length::Fill),
-                        column![text("Base background").size(13),self.pick(["White","Mist","Ivory","Graphite"].map(str::to_owned).to_vec(),Some(self.settings.background.clone()).filter(|s|!s.starts_with('#')),Message::Background).width(Length::Fill)].spacing(6).width(Length::Fill)].spacing(14),
-                    row![self.input("#RRGGBB",&self.accent_draft).on_input(Message::AccentDraft).on_submit(Message::ApplyAccent).width(Length::Fill),self.btn("Set accent").style(self.button_style(1)).on_press(Message::ApplyAccent)].spacing(8),
-                    row![self.input("#RRGGBB",&self.base_draft).on_input(Message::BaseDraft).on_submit(Message::ApplyBase).width(Length::Fill),self.btn("Set background").style(self.button_style(1)).on_press(Message::ApplyBase)].spacing(8),
+                    row![self.btn("White").style(self.button_style(if self.settings.background=="White"{0}else{1})).on_press(Message::Background("White".into())),
+                        self.btn("Gray").style(self.button_style(if self.settings.background=="Gray"{0}else{1})).on_press(Message::Background("Gray".into())),
+                        self.btn("Black").style(self.button_style(if self.settings.background=="Black"{0}else{1})).on_press(Message::Background("Black".into()))].spacing(8).wrap(),
+                    self.color_picker(),
                     text("Layout").size(17),
                     text(format!("Interface scale · {:.0}%",self.settings.ui_scale*100.0)),slider(0.85..=1.25,self.settings.ui_scale,Message::UiScale).step(0.05),
                     text(format!("Chat text · {:.0} px",self.settings.chat_size)),slider(12.0..=22.0,self.settings.chat_size,Message::ChatSize).step(1.0),
@@ -601,11 +650,12 @@ impl Space {
         }
         sidebar=sidebar.push(scrollable(chats).height(Length::Fill))
             .push(row![self.btn(text(if self.ready{"Account"}else{"Connect"}).size(13)).style(self.button_style(2)).width(Length::Fill).on_press(Message::Section(Section::Account)),self.btn("Settings").style(self.button_style(1)).on_press(Message::Section(Section::Appearance))].spacing(6));
-        let sidebar=self.panel(sidebar,Length::Fixed(self.settings.sidebar_width)).height(Length::Fill);
-        let mut tabs=row![self.btn(if self.settings.sidebar_visible{"Hide sidebar"}else{"Show sidebar"}).style(self.button_style(2)).on_press(Message::SidebarVisible(!self.settings.sidebar_visible))].spacing(6);
+        let compact=self.compact();
+        let sidebar=self.panel(sidebar,if compact{Length::Fill}else{Length::Fixed(self.settings.sidebar_width)}).height(Length::Fill);
+        let mut tabs=row![self.btn("☰").style(self.button_style(2)).on_press(Message::ToggleSidebar)].spacing(6);
         if self.tab==Tab::Settings {tabs=tabs.push(self.btn("Back to chat").style(self.button_style(1)).on_press(Message::Tab(Tab::Chat)));}
         else {tabs=tabs.push(self.nav("Chat",Tab::Chat)).push(self.nav("Changes",Tab::Changes)).push(self.nav("Console",Tab::Terminal));}
-        let mut center=column![tabs].spacing(self.settings.spacing).width(Length::Fill).height(Length::Fill);
+        let mut center=column![tabs.wrap()].spacing(self.settings.spacing).width(Length::Fill).height(Length::Fill);
         let quiet=matches!(self.status.as_str(),"Engine connected."|"Chat ready."|"Turn: completed"|"Project selected. Start or resume a chat."|"Start the local Codex engine.");
         if self.settings.show_status||!quiet {center=center.push(text(&self.status).size(12));}
         if let Some(a)=self.approvals.front(){
@@ -619,7 +669,12 @@ impl Space {
                     if !self.ready{start=start.push(self.btn("Connect to Codex").on_press(Message::Connect));}else if self.cwd.is_none(){start=start.push(self.btn("Open project").on_press(Message::Pick(true)));}else if self.thread.is_none()&&self.project_ready(){start=start.push(self.btn("New chat").on_press(Message::NewChat));}
                     center=center.push(self.panel(container(start).center_x(Length::Fill).center_y(Length::Fill),Length::Fill).height(Length::Fill));
                 }else{
-                    center=center.push(self.panel(column![row![iced::widget::Space::with_width(Length::Fill),self.btn("Copy").style(self.button_style(1)).on_press(Message::CopyChat)].spacing(8),scrollable(text(&self.transcript).size(self.settings.chat_size).font(if self.settings.font_family=="Monospace"{iced::Font::MONOSPACE}else{iced::Font::DEFAULT})).height(Length::Fill)].spacing(12),Length::Fill).height(Length::Fill));
+                    let mut cut=self.transcript.len().saturating_sub(self.transcript_limit);
+                    while !self.transcript.is_char_boundary(cut){cut+=1;}
+                    let mut tools=row![].spacing(8);
+                    if cut>0{tools=tools.push(self.btn("Show earlier").style(self.button_style(1)).on_press(Message::MoreHistory));}
+                    tools=tools.push(iced::widget::Space::with_width(Length::Fill)).push(self.btn("Copy").style(self.button_style(1)).on_press(Message::CopyChat));
+                    center=center.push(self.panel(column![tools,scrollable(text(&self.transcript[cut..]).size(self.settings.chat_size).font(if self.settings.font_family=="Monospace"{iced::Font::MONOSPACE}else{iced::Font::DEFAULT})).height(Length::Fill)].spacing(8),Length::Fill).height(Length::Fill));
                 }
                 let efforts=self.model.as_ref().map(|m|m.efforts.clone()).unwrap_or_default();
                 let model=self.pick(self.models.clone(),self.model.clone(),Message::Model).placeholder("Default model").width(Length::Fill);
@@ -643,8 +698,14 @@ impl Space {
             }
             Tab::Settings=>center=center.push(self.settings_view()),
         }
-        let mut layout=row![].spacing(self.settings.spacing);if self.settings.sidebar_visible{layout=layout.push(sidebar);}layout=layout.push(center);
-        let foreground=container(layout).padding(self.settings.spacing).width(Length::Fill).height(Length::Fill);
+        let foreground=if compact&&self.compact_drawer {
+            container(column![self.btn("Back").style(self.button_style(2)).on_press(Message::ToggleSidebar),sidebar].spacing(6)).padding(self.settings.spacing).width(Length::Fill).height(Length::Fill)
+        }else{
+            let mut layout=row![].spacing(self.settings.spacing);
+            if !compact&&self.settings.sidebar_visible{layout=layout.push(sidebar);}
+            layout=layout.push(center);
+            container(layout).padding(self.settings.spacing).width(Length::Fill).height(Length::Fill)
+        };
         if let Some(handle)=self.photo_handle.as_ref().filter(|_|self.settings.photo&&!self.settings.low_power){
             stack![image(handle.clone()).width(Length::Fill).height(Length::Fill).content_fit(match self.settings.photo_fit.as_str(){"Contain"=>iced::ContentFit::Contain,"Stretch"=>iced::ContentFit::Fill,_=>iced::ContentFit::Cover}),foreground].width(Length::Fill).height(Length::Fill).into()
         }else{foreground.into()}

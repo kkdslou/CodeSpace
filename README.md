@@ -1,4 +1,4 @@
-# CodeSpace 0.8.0 — development preview
+# CodeSpace 0.9.0 — development preview
 
 Lightweight, customizable, unofficial Codex desktop client for Linux. Native Rust/Iced interface, no embedded browser engine.
 
@@ -32,12 +32,12 @@ MIT license. Not affiliated with OpenAI or GitHub. Account access and rate limit
 Download the CodeSpace-AppImage-x86_64 artifact from a successful [Linux build](https://github.com/kkdslou/CodeSpace/actions). Extract the ZIP, then:
 
 ```sh
-sha256sum -c CodeSpace-0.8.0-x86_64.AppImage.sha256
-chmod +x CodeSpace-0.8.0-x86_64.AppImage
-./CodeSpace-0.8.0-x86_64.AppImage
+sha256sum -c CodeSpace-0.9.0-x86_64.AppImage.sha256
+chmod +x CodeSpace-0.9.0-x86_64.AppImage
+./CodeSpace-0.9.0-x86_64.AppImage
 ```
 
-If FUSE is unavailable, use `./CodeSpace-0.8.0-x86_64.AppImage --appimage-extract-and-run`. No sudo or system upgrade is required by the application. The AppImage includes the unmodified official Codex 0.175.0 Linux package (Apache-2.0; upstream license and notice included). Select the default `codex` executable to use it, or enter an absolute path to your own compatible installation. Credentials stay with the official engine. GPU drivers, desktop integration, sign-in and real workspace operations still require target-system testing.
+If FUSE is unavailable, use `./CodeSpace-0.9.0-x86_64.AppImage --appimage-extract-and-run`. No sudo or system upgrade is required by the application. The AppImage includes the unmodified official Codex 0.175.0 Linux package (Apache-2.0; upstream license and notice included). Select the default `codex` executable to use it, or enter an absolute path to your own compatible installation. Credentials stay with the official engine. GPU drivers, desktop integration, sign-in and real workspace operations still require target-system testing.
 
 ## Appearance and updates
 
@@ -46,3 +46,7 @@ White/red default with selectable accent and base colors, local PNG/JPEG/WebP ba
 ## Interface refinement
 
 All buttons, inputs and menus use adjustable rounded corners. Settings live in the sidebar; the main navigation only contains Chat, Changes and Console. Additional preferences: custom hexadecimal colors, interface scale, conversation font and size, sidebar width and visibility, layout spacing, panel borders, wallpaper fit, and optional persistent connection status. Changes are saved locally; account tokens remain managed by Codex. No automatic replacement of the running AppImage is enabled.
+
+## Responsive themes
+
+White, Gray and Black presets; visual swatches, HSV sliders, preview and HEX entry. The theme is cached instead of reconstructed on every update. Compact windows use a full-width sidebar drawer; wallpaper decoding and effects do not run on resize. Idle polling is slower, event batches have a time budget, and long transcripts initially render the latest 24 KB with an explicit Show earlier control (Copy retains the full buffered transcript). Desktop resize performance still requires measurement on the target GPU and compositor.

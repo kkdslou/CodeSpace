@@ -20,8 +20,33 @@ pub fn accent(name:&str)->Color {
 }
 pub fn base(name:&str)->Color {
     if let Some(c)=hex(name){return c;}
-    match name {"Mist"=>Color::from_rgb8(233,237,243),"Ivory"=>Color::from_rgb8(249,244,235),
+    match name {"Black"=>Color::from_rgb8(10,10,12),"Gray"=>Color::from_rgb8(56,58,62),"Mist"=>Color::from_rgb8(233,237,243),"Ivory"=>Color::from_rgb8(249,244,235),
         "Graphite"=>Color::from_rgb8(27,30,36),_=>Color::from_rgb8(248,249,251)}
+}
+pub fn hex_string(c:Color)->String{
+    format!("#{:02X}{:02X}{:02X}",(c.r.clamp(0.0,1.0)*255.0).round() as u8,(c.g.clamp(0.0,1.0)*255.0).round() as u8,(c.b.clamp(0.0,1.0)*255.0).round() as u8)
+}
+pub fn hsv(c:Color)->[f32;3]{
+    let max=c.r.max(c.g).max(c.b);let min=c.r.min(c.g).min(c.b);let d=max-min;
+    let h=if d<0.00001{0.0}else if max==c.r{60.0*((c.g-c.b)/d).rem_euclid(6.0)}else if max==c.g{60.0*((c.b-c.r)/d+2.0)}else{60.0*((c.r-c.g)/d+4.0)};
+    [h,if max>0.0{d/max}else{0.0},max]
+}
+pub fn from_hsv([h,s,v]:[f32;3])->Color{
+    let h=h.rem_euclid(360.0)/60.0;let s=s.clamp(0.0,1.0);let v=v.clamp(0.0,1.0);
+    let c=v*s;let x=c*(1.0-(h.rem_euclid(2.0)-1.0).abs());let m=v-c;
+    let (r,g,b)=match h as u8{0=>(c,x,0.0),1=>(x,c,0.0),2=>(0.0,c,x),3=>(0.0,x,c),4=>(x,0.0,c),_=>(c,0.0,x)};
+    Color::from_rgb(r+m,g+m,b+m)
+}
+pub fn luminance(c:Color)->f32{
+    fn linear(x:f32)->f32{if x<=0.04045{x/12.92}else{((x+0.055)/1.055).powf(2.4)}}
+    0.2126*linear(c.r)+0.7152*linear(c.g)+0.0722*linear(c.b)
+}
+pub fn contrast_text(c:Color)->Color{
+    if luminance(c)>0.179{Color::BLACK}else{Color::WHITE}
+}
+pub fn surface(name:&str)->Color{
+    let c=base(name);
+    if dark(name){Color::from_rgb(c.r+(1.0-c.r)*0.065,c.g+(1.0-c.g)*0.065,c.b+(1.0-c.b)*0.065)}else{Color::from_rgb(c.r+(1.0-c.r)*0.75,c.g+(1.0-c.g)*0.75,c.b+(1.0-c.b)*0.75)}
 }
 pub fn theme(s:&crate::settings::Settings)->Theme {
     let dark=dark(&s.background);
@@ -77,6 +102,8 @@ pub fn choose(folder:bool)->Result<Option<String>,String>{
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn hsv_round_trip(){for s in ["#CC2335","#000000","#FFFFFF","#007AFF","#36383E"]{let c=hex(s).unwrap();assert_eq!(hex_string(from_hsv(hsv(c))),s);}}
+    #[test]fn themes_have_distinct_surfaces(){assert!(dark("Black")&&dark("Gray"));assert_ne!(surface("Black"),surface("Gray"));assert_eq!(contrast_text(Color::WHITE),Color::BLACK);assert_eq!(contrast_text(Color::BLACK),Color::WHITE);}
     #[test]fn red_is_default(){assert_eq!(accent("Red"),accent("unknown"));}
     #[test]fn hex_validation(){assert!(hex("#FF0010").is_some());assert!(hex("#xyzxyz").is_none());assert!(hex("123456").is_none());assert!(dark("#000000"));assert!(!dark("#FFFFFF"));}
     #[test]fn invalid_image_rejected(){assert!(decode(Path::new("/nonexistent/codespace-image")).is_err());}
