@@ -100,3 +100,7 @@ The separate GPT integration is no longer compiled or displayed. Existing GPT hi
 ## Context actions (0.21.0)
 
 Right-click a chat or project to expand its contextual actions beneath the row. Rename, Archive/Restore and Delete are available when idle, with confirmation before deletion. Chat actions use the official Codex thread RPC for the selected ID; deleting or archiving a different thread does not close the active chat. Project archives are local per account and keep their folders and chats unchanged; removal deletes only the project list entry. Restore via Settings > Archive. Actual desktop interactions require testing.
+
+## Composer and quota indicators (0.22.0)
+
+The multiline editor supports paste, selection and newlines, with Ctrl+Enter or Send to submit. The client draft limit is 512 KiB (previously 64 KiB); larger pastes are rejected visibly without replacing the existing draft. The model's context and service limits still apply. Sidebar meters show remaining percentage only for actual 300-minute and 10080-minute quota windows returned by Codex, with unavailable values shown as a dash. Refresh on account verification, idle minute ticks and usage notifications. No quota values are invented.

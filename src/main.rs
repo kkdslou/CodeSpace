@@ -6,12 +6,15 @@ mod projects;
 mod appearance;
 mod updates;
 
-use iced::{widget::{button, checkbox, column, container, pick_list, row, scrollable, slider, text, text_input, image, stack}, Color, Element, Length, Subscription, Task, Theme};
+use iced::{widget::{button, checkbox, column, container, pick_list, row, scrollable, slider, text, text_input, text_editor, image, stack}, Color, Element, Length, Subscription, Task, Theme};
 use serde_json::{json, Value};
 use std::{collections::{HashMap, VecDeque}, process::Command, sync::mpsc, time::{Duration, Instant}};
 use settings::Settings;
 
 const MAX_TEXT: usize = 180_000;
+const MAX_PROMPT:usize=512*1024;
+fn prompt_fits(s:&str)->bool{s.len()<=MAX_PROMPT}
+fn quota_label(minutes:i64)->String{match minutes{300=>"5-hour".into(),10080=>"Weekly".into(),m if m>=1440=>format!("{} day window",m/1440),m if m>=60=>format!("{} hour window",m/60),m=>format!("{m} minute window")}}
 const MAX_LOG: usize = 100_000;
 
 fn append(dst: &mut String, value: &str, limit: usize) {
@@ -101,7 +104,7 @@ struct Space {
     models:Vec<Model>, model:Option<Model>, effort:Option<String>,
     chats:Vec<Chat>, chat_cursor:Option<String>, chat_append:bool, thread:Option<String>, turn:Option<String>, busy:bool,
     approvals:VecDeque<Approval>, proposed:HashMap<String,String>,
-    prompt:String, transcript:String, output:String, diff:String, streamed:bool,
+    prompt:String, prompt_editor:text_editor::Content, sent_prompt:Option<String>, transcript:String, output:String, diff:String, streamed:bool,
     workspace_write:bool, tab:Tab, command:String, command_busy:bool, dirty:Option<Instant>,
     email:String, workspace_name:String, quota_windows:Vec<(String,f32,String)>, archived:Vec<Chat>, archive_cursor:Option<String>, archive_append:bool, archive_loaded:bool, rename_draft:String, plugins:Vec<String>, mcp_servers:Vec<String>, integration_status:String,
     accent_draft:String, base_draft:String,
@@ -121,7 +124,7 @@ impl Default for Space {
         Self {context:None,mutation_target:None,account_verified:false,discovering_accounts:false,adding_account:false,auth_check_at:Instant::now(),login_started:None,device_code:None,auth_notice:String::new(),project_id:None,roots:vec![],project_name:String::new(),project_roots:vec![],project_edit:None,folder_name:String::new(),send_on_start:false,settings, project, cwd:None, session:None, next:1, pending:HashMap::new(), ready:false,
             status:"Start the local Codex engine.".into(), account:"Not connected".into(), auth_url:None, login_id:None, limits:"Unavailable".into(),
             models:vec![],model:None,effort:None,chats:vec![],chat_cursor:None,chat_append:false,thread:None,turn:None,busy:false,
-            approvals:VecDeque::new(),proposed:HashMap::new(),prompt:String::new(),transcript:String::new(),output:String::new(),diff:String::new(),streamed:false,
+            approvals:VecDeque::new(),proposed:HashMap::new(),prompt:String::new(),prompt_editor:text_editor::Content::new(),sent_prompt:None,transcript:String::new(),output:String::new(),diff:String::new(),streamed:false,
             workspace_write:false,tab:Tab::Chat,command:String::new(),command_busy:false,dirty:None,
             email:String::new(),workspace_name:String::new(),quota_windows:vec![],archived:vec![],archive_cursor:None,archive_append:false,archive_loaded:false,rename_draft:String::new(),plugins:vec![],mcp_servers:vec![],integration_status:"Not loaded".into(),
             accent_draft,base_draft,ui_theme,color_target:false,picker_hsv,window_width:1220.0,compact_drawer:false,transcript_limit:history_chunk,section:Section::Appearance,search:String::new(),photo_path:String::new(),photo_handle:None,photo_busy:false,photo_dirty:false,photo_changed:None,picker_busy:false,update_busy:false,update_status:"Checking is enabled by default.".into(),available_update:None,update_installed:false,update_installing:false,model_refresh_at:Instant::now(),model_pages:vec![],model_default:None,model_cursor:None,model_page_count:0 }
@@ -132,7 +135,7 @@ enum Message {
     Context(ContextTarget), CloseContext, ContextRename, ContextDraft(String), ContextSave, ContextArchive, ContextDelete, ContextConfirm,
     Binary(String), Project(String), Connect, Disconnect, Tick, Refresh, Login, DeviceLogin, CheckLogin, OpenLogin, CancelLogin, Logout,
     UseProject, Recent(String), NewChat, SelectChat(Chat), Model(Model), Effort(String), Write(bool),
-    Prompt(String), Send, Stop, Approve(Value,bool), Tab(Tab), Command(String), RunCommand,
+    PromptEdit(text_editor::Action), Send, Stop, Approve(Value,bool), Tab(Tab), Command(String), RunCommand,
     Opacity(f32), Radius(f32), Accent(String), LowPower(bool), Save,
     ButtonRadius(f32), InputRadius(f32), SidebarWidth(f32), UiScale(f32), ChatSize(f32), Spacing(f32), Borders(bool), SidebarVisible(bool), PhotoFit(String), FontFamily(String), ShowStatus(bool), AccentDraft(String), BaseDraft(String), ApplyAccent, ApplyBase,
     RestoreProject(bool), ShowEmail(bool), HistoryChunk(String), IdlePoll(String), LoadArchive(bool), ArchiveCurrent, RestoreChat(String), RenameDraft(String), RenameCurrent, RefreshPlugins, RefreshMcp, OpenConfig, ClearRecent, CopyDiagnostics,
@@ -201,11 +204,31 @@ impl Space {
         self.rpc(Pending::List,"thread/list",json!({"limit":100,"currentAccountOnly":true,"sortKey":"updated_at","sortDirection":"desc"}));
     }
     fn can_open_chat(&self)->bool{self.ready&&self.account_verified&&!self.busy&&!self.command_busy&&!self.chat_mutation_pending()&&!self.update_installing&&self.prompt.trim().is_empty()}
+    fn clear_prompt(&mut self){self.prompt.clear();self.prompt_editor=text_editor::Content::new();self.sent_prompt=None;}
+    fn restore_failed_prompt(&mut self){if let Some(p)=self.sent_prompt.take(){if self.prompt.trim().is_empty(){self.prompt_editor=text_editor::Content::with_text(&p);self.prompt=p;}}}
+    fn edit_prompt(&mut self,action:text_editor::Action){
+        if !self.project_ready(){return;}
+        if let text_editor::Action::Edit(text_editor::Edit::Paste(value))=&action{
+            let selected=self.prompt_editor.selection().map_or(0,|s|s.len());
+            if self.prompt.len().saturating_sub(selected).saturating_add(value.len())>MAX_PROMPT{
+                self.status="Paste exceeds 512 KiB. Split the message into smaller parts; your draft was preserved.".into();return;
+            }
+        }
+        let editing=action.is_edit();
+        self.prompt_editor.perform(action);
+        if editing{
+            let value=self.prompt_editor.text();
+            // The editor exposes a terminal newline even for an empty buffer.
+            let value=value.strip_suffix('\n').unwrap_or(&value);
+            if prompt_fits(value){self.prompt=value.to_owned();}
+            else{self.prompt_editor=text_editor::Content::with_text(&self.prompt);self.status="Message exceeds 512 KiB. Your previous draft was preserved.".into();}
+        }
+    }
     fn reset_chat(&mut self) {
         self.send_on_start=false;self.thread=None;self.turn=None;self.transcript_limit=self.settings.history_chunk;self.rename_draft.clear();self.transcript.clear();self.output.clear();self.diff.clear();
         self.approvals.clear();self.proposed.clear();self.streamed=false;self.busy=false;
     }
-    fn clear_account_context(&mut self){self.context=None;self.mutation_target=None;self.reset_chat();self.chats.clear();self.chat_cursor=None;self.chat_append=false;self.archived.clear();self.archive_cursor=None;self.archive_loaded=false;self.archive_append=false;self.plugins.clear();self.mcp_servers.clear();self.integration_status="Not loaded".into();self.quota_windows.clear();self.limits="Unavailable".into();self.models.clear();self.model_pages.clear();self.model_default=None;self.model_cursor=None;self.model_page_count=0;self.model=None;self.effort=None;self.workspace_write=false;self.prompt.clear();self.command.clear();self.search.clear();self.cwd=None;self.roots.clear();self.project_id=None;self.project_name.clear();self.project_roots.clear();self.project_edit=None;self.folder_name.clear();self.project.clear();self.pending.retain(|_,(p,_)|!matches!(p,Pending::List|Pending::Archived|Pending::Plugins|Pending::Mcp|Pending::Models|Pending::Limits));}
+    fn clear_account_context(&mut self){self.context=None;self.mutation_target=None;self.reset_chat();self.chats.clear();self.chat_cursor=None;self.chat_append=false;self.archived.clear();self.archive_cursor=None;self.archive_loaded=false;self.archive_append=false;self.plugins.clear();self.mcp_servers.clear();self.integration_status="Not loaded".into();self.quota_windows.clear();self.limits="Unavailable".into();self.models.clear();self.model_pages.clear();self.model_default=None;self.model_cursor=None;self.model_page_count=0;self.model=None;self.effort=None;self.workspace_write=false;self.clear_prompt();self.command.clear();self.search.clear();self.cwd=None;self.roots.clear();self.project_id=None;self.project_name.clear();self.project_roots.clear();self.project_edit=None;self.folder_name.clear();self.project.clear();self.pending.retain(|_,(p,_)|!matches!(p,Pending::List|Pending::Archived|Pending::Plugins|Pending::Mcp|Pending::Models|Pending::Limits));}
     fn disconnect(&mut self) {
         self.account_verified=false;self.clear_account_context();self.session=None;self.ready=false;self.pending.clear();self.finish_login();self.auth_notice.clear();
         self.busy=false;self.command_busy=false;self.turn=None;self.thread=None;self.approvals.clear();
@@ -250,14 +273,15 @@ impl Space {
     fn send_prompt(&mut self){
         if !self.project_ready()||self.thread.is_none()||self.prompt.trim().is_empty(){return;}
         if self.workspace_write&&!projects::write_safe(&self.roots){self.workspace_write=false;self.status="Workspace path changed or is too broad. Write access disabled.".into();return;}
-        let prompt=self.prompt.trim().to_owned();
+        if !prompt_fits(&self.prompt){self.status="Message exceeds 512 KiB.".into();return;}
+        let prompt=self.prompt.clone();
         let mut params=json!({"threadId":self.thread,"cwd":self.cwd,"input":[{"type":"text","text":prompt}],
             "approvalPolicy":if self.workspace_write{"on-request"}else{"never"},"sandboxPolicy":self.sandbox()});
         if let Some(model)=&self.model{params["model"]=json!(model.id);}
         if let Some(effort)=&self.effort{if !effort.is_empty(){params["effort"]=json!(effort);}}
         if self.rpc(Pending::Turn,"turn/start",params){
             append(&mut self.transcript,&format!("\nYou\n{prompt}\n\nCodex\n"),MAX_TEXT);
-            self.prompt.clear();self.busy=true;self.streamed=false;self.status="Working…".into();self.diff.clear();self.output.clear();
+            self.clear_prompt();self.sent_prompt=Some(prompt);self.busy=true;self.streamed=false;self.status="Working…".into();self.diff.clear();self.output.clear();
         }
     }
     fn save(&mut self) {
@@ -380,7 +404,7 @@ impl Space {
                 if let Some(index)=index{
                     if let Err(e)=profiles::home(index){self.status=format!("Cannot prepare account: {e}");return Task::none();}
                     if index!=self.settings.active_profile{
-                        self.disconnect();self.prompt.clear();self.command.clear();self.search.clear();self.cwd=None;self.model_pages.clear();self.model_default=None;self.model_cursor=None;
+                        self.disconnect();self.clear_prompt();self.command.clear();self.search.clear();self.cwd=None;self.model_pages.clear();self.model_default=None;self.model_cursor=None;
                         self.settings.switch_profile(index);self.project.clear();self.save();
                     }
                     self.adding_account=true;self.section=Section::Account;self.tab=Tab::Settings;self.compact_drawer=false;
@@ -389,7 +413,7 @@ impl Space {
             }
             Message::SelectProfile(index) if index<profiles::COUNT&&index!=self.settings.active_profile&&self.settings.identities[index].is_some()&&self.switch_allowed()&&self.prompt.trim().is_empty()=>{
                 if let Err(e)=profiles::home(index){self.status=format!("Cannot prepare profile: {e}");return Task::none();}
-                self.disconnect();self.prompt.clear();self.command.clear();self.search.clear();self.cwd=None;self.model_pages.clear();self.model_default=None;self.model_cursor=None;
+                self.disconnect();self.clear_prompt();self.command.clear();self.search.clear();self.cwd=None;self.model_pages.clear();self.model_default=None;self.model_cursor=None;
                 self.adding_account=false;self.settings.switch_profile(index);self.project.clear();self.save();self.status="Connecting to selected account…".into();
                 {return Task::done(Message::Connect);}
             }
@@ -429,7 +453,7 @@ impl Space {
             Message::AutoInstallUpdates(v)=>{self.settings.auto_install_updates=v;self.save();if v&&self.available_update.is_some(){return Task::done(Message::InstallUpdate);}}
             Message::PreviewUpdates(v) if !self.update_busy=>{self.settings.preview_updates=v;self.available_update=None;self.save();return Task::done(Message::CheckUpdates);}
             Message::AutoRefreshModels(v)=>{self.settings.auto_refresh_models=v;self.save();if v{self.refresh_models();}}
-            Message::ModelRefresh=>{if self.can_open_chat(){self.list();}if self.settings.auto_refresh_models&&self.model_refresh_at.elapsed()>=Duration::from_secs(300)&&!self.busy&&!self.command_busy{self.refresh_models();}if self.settings.auto_install_updates&&self.available_update.is_some()&&!self.busy&&!self.command_busy&&!self.update_busy&&!self.update_installed&&!self.chat_mutation_pending(){return Task::done(Message::InstallUpdate);}}
+            Message::ModelRefresh=>{if self.can_open_chat(){self.list();}if !self.busy&&!self.command_busy{self.refresh_limits();}if self.settings.auto_refresh_models&&self.model_refresh_at.elapsed()>=Duration::from_secs(300)&&!self.busy&&!self.command_busy{self.refresh_models();}if self.settings.auto_install_updates&&self.available_update.is_some()&&!self.busy&&!self.command_busy&&!self.update_busy&&!self.update_installed&&!self.chat_mutation_pending(){return Task::done(Message::InstallUpdate);}}
             Message::UpdateTimer=>return Task::done(Message::CheckUpdates),
             Message::CheckUpdates if !self.update_busy&&!self.update_installed=>{self.update_busy=true;self.update_status="Checking…".into();let preview=self.settings.preview_updates;return Task::perform(async move{tokio::task::spawn_blocking(move||updates::check(preview)).await.map_err(|e|e.to_string()).and_then(|r|r)},Message::UpdateResult);}
             Message::UpdateResult(r)=>{self.update_busy=false;match r{Ok(Some(v))=>{self.update_status=format!("Version {} is available.",v.version);self.available_update=Some(v);if self.settings.auto_install_updates&&!self.busy&&!self.command_busy&&!self.chat_mutation_pending(){return Task::done(Message::InstallUpdate);}},Ok(None)=>{self.available_update=None;self.update_status="No newer verified release found.".into();},Err(e)=>{self.available_update=None;self.update_status=e;}}}
@@ -455,7 +479,7 @@ impl Space {
                 self.rpc(Pending::Init,"initialize",json!({"clientInfo":{"name":"codespace","title":"CodeSpace","version":env!("CARGO_PKG_VERSION")}}));
             }
             Message::Disconnect if self.switch_allowed()=>{self.disconnect();self.project.clear();self.status="Disconnected.".into();}
-            Message::Refresh if self.ready && !self.busy=>{self.read_account(self.login_started.is_none());self.list();}
+            Message::Refresh if self.ready && !self.busy=>{self.read_account(self.login_started.is_none());self.list();self.refresh_limits();}
             Message::CheckLogin if self.ready&&!self.busy=>{self.auth_notice="Checking the selected Codex account…".into();self.read_account(self.login_started.is_none());}
             Message::Login=>self.begin_login(false),
             Message::DeviceLogin=>self.begin_login(true),
@@ -523,7 +547,7 @@ impl Space {
             Message::Model(v) if !self.busy=>{self.effort=Some(v.default.clone()).filter(|s|!s.is_empty());self.settings.model_id=Some(v.id.clone());self.settings.effort=self.effort.clone();self.model=Some(v);self.save();}
             Message::Effort(v) if !self.busy=>{self.effort=Some(v);self.settings.effort=self.effort.clone();self.save();},
             Message::Write(v) if self.project_ready()=>{self.workspace_write=v&&projects::write_safe(&self.roots);if v&&!self.workspace_write{self.status="Write access requires a scoped project folder, not a whole disk or system directory.".into();}},
-            Message::Prompt(v)=>{if v.len()<=65536{self.prompt=v;}else{self.status="Prompt exceeds 64 KiB.".into();}},
+            Message::PromptEdit(action)=>self.edit_prompt(action),
             Message::Send if self.project_ready()&&!self.prompt.trim().is_empty()=>{
                 if self.thread.is_none(){self.start_chat(true);}else{self.send_prompt();}
             }
@@ -600,7 +624,7 @@ impl Space {
                 Pending::Init=>self.disconnect(),
                 Pending::Login|Pending::CancelLogin=>{self.finish_login();self.auth_notice="Sign-in request failed. Try again or use the official device-code option if enabled for your account.".into();},
                 Pending::Account=>{self.auth_notice="Account verification failed. Use Check login to retry.".into();},
-                Pending::New|Pending::Resume|Pending::History|Pending::Turn=>{self.busy=false;self.turn=None;self.send_on_start=false;},
+                Pending::New|Pending::Resume|Pending::History|Pending::Turn=>{self.busy=false;self.turn=None;self.send_on_start=false;if pending==Pending::Turn{self.restore_failed_prompt();}},
                 Pending::Command=>self.command_busy=false,
                 Pending::Limits=>{self.limits="Not available for this account or engine.".into();self.quota_windows.clear();},
                 Pending::Plugins|Pending::Mcp=>self.integration_status=format!("Unavailable: {}",field(e,"message")),
@@ -648,7 +672,7 @@ impl Space {
                 let was_verified=self.account_verified;
                 self.account_verified=true;self.settings.identities[idx]=Some(identity);self.auth_notice.clear();self.save();
                 if !was_verified||changed{
-                    self.status="Account connected.".into();self.refresh_models();self.rpc(Pending::Limits,"account/rateLimits/read",json!({}));
+                    self.status="Account connected.".into();self.refresh_models();self.refresh_limits();
                     self.restore_project_selection();self.list();
                 }
             }
@@ -685,7 +709,7 @@ impl Space {
                     self.effort=self.model.as_ref().and_then(|m|self.settings.effort.clone().filter(|e|m.efforts.contains(e)).or_else(||Some(m.default.clone()).filter(|s|!s.is_empty())));
                 }
             }
-            Pending::Limits=>self.show_limits(&r["rateLimits"]),
+            Pending::Limits=>{if self.account_verified{self.show_limits(&r["rateLimits"]);}},
             Pending::List=>{
                 if !self.account_verified{return;}
                 if let Some(items)=r["data"].as_array(){
@@ -740,7 +764,7 @@ impl Space {
                 self.busy=false;
                 if let Some(turns)=r["data"].as_array(){ for turn in turns.iter().rev(){if let Some(items)=turn["items"].as_array(){for item in items {append(&mut self.transcript,&item_text(item),MAX_TEXT);}}}}
             }
-            Pending::Turn=>{if self.busy {self.turn=r["turn"]["id"].as_str().map(str::to_owned);}}
+            Pending::Turn=>{self.sent_prompt=None;if self.busy {self.turn=r["turn"]["id"].as_str().map(str::to_owned);}}
             Pending::Stop=>self.status="Interrupt requested.".into(),
             Pending::Command=>{
                 self.command_busy=false;
@@ -751,13 +775,14 @@ impl Space {
         }
     }
     fn load_archive_now(&mut self){self.pending.retain(|_,(p,_)|*p!=Pending::Archived);self.archive_append=false;self.rpc(Pending::Archived,"thread/list",json!({"archived":true,"limit":40,"currentAccountOnly":true}));}
+    fn refresh_limits(&mut self){if self.ready&&self.account_verified&&!self.pending.values().any(|(p,_)|*p==Pending::Limits){self.rpc(Pending::Limits,"account/rateLimits/read",json!({}));}}
     fn show_limits(&mut self,r:&Value) {
         let mut parts=vec![];self.quota_windows.clear();
         for k in ["primary","secondary"] {
             if let Some(p)=r[k]["usedPercent"].as_f64() {
                 let remaining=(100.0-p).clamp(0.0,100.0);
                 parts.push(format!("{}: {:.0}% remaining",k,remaining));
-                let label=r[k]["windowDurationMins"].as_i64().map(|m|if m>=1440{format!("{} day window",m/1440)}else if m>=60{format!("{} hour window",m/60)}else{format!("{m} minute window")}).unwrap_or_else(||k.into());
+                let label=r[k]["windowDurationMins"].as_i64().map(quota_label).unwrap_or_else(||k.into());
                 let reset=r[k]["resetsAt"].as_i64().map(|t|{let now=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs() as i64;let left=t.saturating_sub(now).max(0)/60;format!("Resets in {} h {} min",left/60,left%60)}).unwrap_or_else(||"Reset time unavailable".into());
                 self.quota_windows.push((label,remaining as f32,reset));
             }
@@ -1121,6 +1146,19 @@ impl Space {
         let content=self.panel(scrollable(body).height(Length::Fill),Length::Fill).height(Length::Fill);
         if narrow{column![self.pick(sections,Some(self.section),Message::Section).width(Length::Fill),content].spacing(10).height(Length::Fill).into()}else{row![self.panel(scrollable(menu).height(Length::Fill),Length::Fixed(205.0)).height(Length::Fill),content].spacing(12).height(Length::Fill).into()}
     }
+    fn sidebar_limits(&self)->Element<'_,Message>{
+        let mut body=column![].spacing(6);
+        for label in ["5-hour","Weekly"]{
+            let data=if self.account_verified{self.quota_windows.iter().find(|(name,_,_)|name==label)}else{None};
+            let value=data.map(|(_,v,_)|*v);
+            let color=value.map(|v|if v<=10.0{Color::from_rgb(0.86,0.25,0.25)}else if v<=25.0{Color::from_rgb(0.85,0.60,0.20)}else{appearance::accent(&self.settings.accent)}).unwrap_or(Color::TRANSPARENT);
+            let bar=iced::widget::progress_bar(0.0..=100.0,value.unwrap_or(0.0)).height(Length::Fixed(4.0)).style(move|theme|{
+                let mut style=iced::widget::progress_bar::primary(theme);style.bar=color.into();style.border_radius=3.0.into();style
+            });
+            body=body.push(column![row![text(label).size(11),iced::widget::Space::with_width(Length::Fill),text(value.map(|v|format!("{v:.0}% left")).unwrap_or_else(||"—".into())).size(11)].spacing(4),bar].spacing(3));
+        }
+        body.into()
+    }
     fn view(&self)->Element<'_,Message> {
         if self.update_installing{return container(column![text("Updating CodeSpace").size(28),text(&self.update_status).size(15),text("The window will restart automatically after verification.").size(13)].spacing(14)).center_x(Length::Fill).center_y(Length::Fill).into();}
         let mut new_chat=self.btn("+ New chat").padding(12).width(Length::Fill);if self.project_switch_allowed(){new_chat=new_chat.on_press(Message::NewChat);}
@@ -1145,6 +1183,7 @@ impl Space {
         if self.chat_cursor.is_some(){let mut more=self.btn("Load more chats");if self.can_open_chat(){more=more.on_press(Message::MoreChats);}chats=chats.push(more);}
         let mut refresh=self.btn("Refresh local chats").style(self.button_style(1));if self.can_open_chat(){refresh=refresh.on_press(Message::RefreshChats);}
         sidebar=sidebar.push(row![refresh,self.btn("Cloud").style(self.button_style(2)).on_press(Message::OpenCloudCodex)].spacing(6).wrap()).push(scrollable(chats).height(Length::Fill))
+            .push(self.sidebar_limits())
             .push(row![self.btn(text(self.active_name()).size(13)).style(self.button_style(2)).width(Length::Fill).on_press(Message::Section(Section::Account)),self.btn("Settings").style(self.button_style(1)).on_press(Message::Section(Section::Appearance))].spacing(6));
         let compact=self.compact();
         let sidebar=self.panel(sidebar,if compact{Length::Fill}else{Length::Fixed(self.settings.sidebar_width)}).height(Length::Fill);
@@ -1177,9 +1216,16 @@ impl Space {
                 let effort=self.pick(efforts,self.effort.clone(),Message::Effort).placeholder("Default effort").width(Length::Fill);
                 let mut send=self.btn("Send").padding(13);if self.project_ready()&&!self.prompt.trim().is_empty(){send=send.on_press(Message::Send);}
                 let mut stop=self.btn("Stop").style(self.button_style(1)).padding(13);if self.turn.is_some(){stop=stop.on_press(Message::Stop);}
+                let radius=self.settings.input_radius;
+                let height=(self.prompt_editor.line_count().clamp(3,9) as f32*20.0+22.0).min(202.0);
+                let mut composer=text_editor(&self.prompt_editor).placeholder(if self.roots.is_empty(){"Message Codex…"}else{"Describe your task…"}).height(Length::Fixed(height)).padding(10).size(self.settings.chat_size).style(move|theme,status|{let mut s=text_editor::default(theme,status);s.border.radius=radius.into();s});
+                if self.project_ready(){composer=composer.on_action(Message::PromptEdit).key_binding(|event|{
+                    if event.status==text_editor::Status::Focused&&event.modifiers.control()&&event.key.as_ref()==iced::keyboard::Key::Named(iced::keyboard::key::Named::Enter){Some(text_editor::Binding::Custom(Message::Send))}else{text_editor::Binding::from_key_press(event)}
+                });}
                 if self.account_verified{center=center.push(self.panel(column![
                     if self.settings.show_model_picker{column![row![model,effort].spacing(8)]}else{column![]},
-                    row![self.input(if self.roots.is_empty(){"Message Codex…"}else{"Describe your task…"},&self.prompt).on_input(Message::Prompt).on_submit(Message::Send).padding(13).width(Length::Fill),send,stop].spacing(8),
+                    composer,
+                    row![text(format!("Ctrl+Enter to send · {:.1} / 512 KiB",self.prompt.len() as f32/1024.0)).size(11),iced::widget::Space::with_width(Length::Fill),send,stop].spacing(8).wrap(),
                     if self.roots.is_empty(){column![]}else{column![checkbox("Allow workspace changes (network off)",self.workspace_write).on_toggle(Message::Write)]}
                 ].spacing(10),Length::Fill));}
             }
@@ -1240,6 +1286,8 @@ mod tests {
         s.frame(json!({"id":42,"result":{}}));assert_eq!(s.thread.as_deref(),Some("active"));assert!(s.chats.is_empty());
     }
     #[test] fn older_projects_default_unarchived(){let p:projects::Project=serde_json::from_value(json!({"id":"old","name":"Old","roots":["/tmp"]})).unwrap();assert!(!p.archived);}
+    #[test] fn long_multiline_prompt_limit(){let s="line of text\n".repeat(10000);assert!(s.len()>65536);assert!(prompt_fits(&s));assert!(!prompt_fits(&"x".repeat(MAX_PROMPT+1)));}
+    #[test] fn quota_windows_are_labeled_by_duration(){assert_eq!(quota_label(300),"5-hour");assert_eq!(quota_label(10080),"Weekly");assert_ne!(quota_label(60),"5-hour");}
     #[test] fn default_is_read_only(){let s=Space::default();assert_eq!(s.sandbox()["type"],"readOnly");}
     #[test] fn history_formats_messages(){let t=json!({"turns":[{"items":[{"type":"userMessage","content":[{"type":"text","text":"Hello"}]},{"type":"agentMessage","text":"World"}]}]});let h=history(&t);assert!(h.contains("Hello")&&h.contains("World"));}
 }
