@@ -1153,7 +1153,7 @@ impl Space {
             let value=data.map(|(_,v,_)|*v);
             let color=value.map(|v|if v<=10.0{Color::from_rgb(0.86,0.25,0.25)}else if v<=25.0{Color::from_rgb(0.85,0.60,0.20)}else{appearance::accent(&self.settings.accent)}).unwrap_or(Color::TRANSPARENT);
             let bar=iced::widget::progress_bar(0.0..=100.0,value.unwrap_or(0.0)).height(Length::Fixed(4.0)).style(move|theme|{
-                let mut style=iced::widget::progress_bar::primary(theme);style.bar=color.into();style.border_radius=3.0.into();style
+                let mut style=iced::widget::progress_bar::primary(theme);style.bar=color.into();style.border.radius=3.0.into();style
             });
             body=body.push(column![row![text(label).size(11),iced::widget::Space::with_width(Length::Fill),text(value.map(|v|format!("{v:.0}% left")).unwrap_or_else(||"—".into())).size(11)].spacing(4),bar].spacing(3));
         }
