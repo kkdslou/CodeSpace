@@ -104,3 +104,7 @@ Right-click a chat or project to expand its contextual actions beneath the row. 
 ## Composer and quota indicators (0.22.0)
 
 The multiline editor supports paste, selection and newlines, with Ctrl+Enter or Send to submit. The client draft limit is 512 KiB (previously 64 KiB); larger pastes are rejected visibly without replacing the existing draft. The model's context and service limits still apply. Sidebar meters show remaining percentage only for actual 300-minute and 10080-minute quota windows returned by Codex, with unavailable values shown as a dash. Refresh on account verification, idle minute ticks and usage notifications. No quota values are invented.
+
+## Reliable long-prompt input (0.23.0)
+
+Paste via Ctrl+V or the Paste button, including a fallback to installed wl-paste/xclip if the native clipboard returns no text. No clipboard polling. Load text imports a user-selected UTF-8 text/Markdown file without sending it automatically. Enter sends; Shift+Enter inserts a newline. Draft editing is independent of a running Codex turn after the request is acknowledged. A draft is preserved when the engine disconnects or the first turn request is rejected; account changes still clear the previous account context. The 512 KiB local size limit remains separate from model context limits. Regression tests exercise multiline Unicode paste, thread creation, turn/start payload and rejection recovery with a mock transport; the real desktop clipboard and authenticated network request require target-machine testing.

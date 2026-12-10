@@ -5,6 +5,7 @@ mod profiles;
 mod projects;
 mod appearance;
 mod updates;
+mod prompt_io;
 
 use iced::{widget::{button, checkbox, column, container, pick_list, row, scrollable, slider, text, text_input, text_editor, image, stack}, Color, Element, Length, Subscription, Task, Theme};
 use serde_json::{json, Value};
@@ -104,7 +105,7 @@ struct Space {
     models:Vec<Model>, model:Option<Model>, effort:Option<String>,
     chats:Vec<Chat>, chat_cursor:Option<String>, chat_append:bool, thread:Option<String>, turn:Option<String>, busy:bool,
     approvals:VecDeque<Approval>, proposed:HashMap<String,String>,
-    prompt:String, prompt_editor:text_editor::Content, sent_prompt:Option<String>, transcript:String, output:String, diff:String, streamed:bool,
+    prompt:String, prompt_editor:text_editor::Content, sent_prompt:Option<String>, prompt_epoch:u64,prompt_loading:bool,prompt_notice:String, transcript:String, output:String, diff:String, streamed:bool,
     workspace_write:bool, tab:Tab, command:String, command_busy:bool, dirty:Option<Instant>,
     email:String, workspace_name:String, quota_windows:Vec<(String,f32,String)>, archived:Vec<Chat>, archive_cursor:Option<String>, archive_append:bool, archive_loaded:bool, rename_draft:String, plugins:Vec<String>, mcp_servers:Vec<String>, integration_status:String,
     accent_draft:String, base_draft:String,
@@ -124,7 +125,7 @@ impl Default for Space {
         Self {context:None,mutation_target:None,account_verified:false,discovering_accounts:false,adding_account:false,auth_check_at:Instant::now(),login_started:None,device_code:None,auth_notice:String::new(),project_id:None,roots:vec![],project_name:String::new(),project_roots:vec![],project_edit:None,folder_name:String::new(),send_on_start:false,settings, project, cwd:None, session:None, next:1, pending:HashMap::new(), ready:false,
             status:"Start the local Codex engine.".into(), account:"Not connected".into(), auth_url:None, login_id:None, limits:"Unavailable".into(),
             models:vec![],model:None,effort:None,chats:vec![],chat_cursor:None,chat_append:false,thread:None,turn:None,busy:false,
-            approvals:VecDeque::new(),proposed:HashMap::new(),prompt:String::new(),prompt_editor:text_editor::Content::new(),sent_prompt:None,transcript:String::new(),output:String::new(),diff:String::new(),streamed:false,
+            approvals:VecDeque::new(),proposed:HashMap::new(),prompt:String::new(),prompt_editor:text_editor::Content::new(),sent_prompt:None,prompt_epoch:0,prompt_loading:false,prompt_notice:String::new(),transcript:String::new(),output:String::new(),diff:String::new(),streamed:false,
             workspace_write:false,tab:Tab::Chat,command:String::new(),command_busy:false,dirty:None,
             email:String::new(),workspace_name:String::new(),quota_windows:vec![],archived:vec![],archive_cursor:None,archive_append:false,archive_loaded:false,rename_draft:String::new(),plugins:vec![],mcp_servers:vec![],integration_status:"Not loaded".into(),
             accent_draft,base_draft,ui_theme,color_target:false,picker_hsv,window_width:1220.0,compact_drawer:false,transcript_limit:history_chunk,section:Section::Appearance,search:String::new(),photo_path:String::new(),photo_handle:None,photo_busy:false,photo_dirty:false,photo_changed:None,picker_busy:false,update_busy:false,update_status:"Checking is enabled by default.".into(),available_update:None,update_installed:false,update_installing:false,model_refresh_at:Instant::now(),model_pages:vec![],model_default:None,model_cursor:None,model_page_count:0 }
@@ -135,7 +136,7 @@ enum Message {
     Context(ContextTarget), CloseContext, ContextRename, ContextDraft(String), ContextSave, ContextArchive, ContextDelete, ContextConfirm,
     Binary(String), Project(String), Connect, Disconnect, Tick, Refresh, Login, DeviceLogin, CheckLogin, OpenLogin, CancelLogin, Logout,
     UseProject, Recent(String), NewChat, SelectChat(Chat), Model(Model), Effort(String), Write(bool),
-    PromptEdit(text_editor::Action), Send, Stop, Approve(Value,bool), Tab(Tab), Command(String), RunCommand,
+    PromptEdit(text_editor::Action), PastePrompt, LoadPrompt, PromptClipboard(u64,Option<String>), PromptLoaded(u64,Result<Option<String>,String>), Send, Stop, Approve(Value,bool), Tab(Tab), Command(String), RunCommand,
     Opacity(f32), Radius(f32), Accent(String), LowPower(bool), Save,
     ButtonRadius(f32), InputRadius(f32), SidebarWidth(f32), UiScale(f32), ChatSize(f32), Spacing(f32), Borders(bool), SidebarVisible(bool), PhotoFit(String), FontFamily(String), ShowStatus(bool), AccentDraft(String), BaseDraft(String), ApplyAccent, ApplyBase,
     RestoreProject(bool), ShowEmail(bool), HistoryChunk(String), IdlePoll(String), LoadArchive(bool), ArchiveCurrent, RestoreChat(String), RenameDraft(String), RenameCurrent, RefreshPlugins, RefreshMcp, OpenConfig, ClearRecent, CopyDiagnostics,
@@ -164,7 +165,7 @@ impl Space {
         match self.session.as_ref().map(|s|s.send(value)) {
             Some(Ok(()))=>true,
             Some(Err(e))=>{self.status=e;false},
-            None=>false
+            None=>{self.status="Codex engine is disconnected. Reconnect in Settings → Account.".into();false}
         }
     }
     fn rpc(&mut self,p:Pending,method:&str,params:Value)->bool {
@@ -204,14 +205,16 @@ impl Space {
         self.rpc(Pending::List,"thread/list",json!({"limit":100,"currentAccountOnly":true,"sortKey":"updated_at","sortDirection":"desc"}));
     }
     fn can_open_chat(&self)->bool{self.ready&&self.account_verified&&!self.busy&&!self.command_busy&&!self.chat_mutation_pending()&&!self.update_installing&&self.prompt.trim().is_empty()}
-    fn clear_prompt(&mut self){self.prompt.clear();self.prompt_editor=text_editor::Content::new();self.sent_prompt=None;}
+    fn clear_prompt(&mut self){self.prompt.clear();self.prompt_editor=text_editor::Content::new();self.sent_prompt=None;self.prompt_epoch=self.prompt_epoch.wrapping_add(1);self.prompt_loading=false;self.prompt_notice.clear();}
     fn restore_failed_prompt(&mut self){if let Some(p)=self.sent_prompt.take(){if self.prompt.trim().is_empty(){self.prompt_editor=text_editor::Content::with_text(&p);self.prompt=p;}}}
+    fn recover_connection(&mut self){let draft=if self.prompt.trim().is_empty(){self.sent_prompt.take().unwrap_or_default()}else{self.prompt.clone()};self.disconnect();if !draft.is_empty(){self.prompt_editor=text_editor::Content::with_text(&draft);self.prompt=draft;self.prompt_notice="Draft kept. Reconnect the same account before sending.".into();}}
+    fn can_edit_prompt(&self)->bool{self.ready&&self.account_verified&&!self.update_installing&&!self.discovering_accounts&&!self.send_on_start&&self.sent_prompt.is_none()&&!self.prompt_loading}
     fn edit_prompt(&mut self,action:text_editor::Action){
-        if !self.project_ready(){return;}
+        if !self.can_edit_prompt(){self.prompt_notice="Codex is connecting or submitting a message. Your draft is unchanged.".into();return;}
         if let text_editor::Action::Edit(text_editor::Edit::Paste(value))=&action{
             let selected=self.prompt_editor.selection().map_or(0,|s|s.len());
             if self.prompt.len().saturating_sub(selected).saturating_add(value.len())>MAX_PROMPT{
-                self.status="Paste exceeds 512 KiB. Split the message into smaller parts; your draft was preserved.".into();return;
+                self.prompt_notice="Paste exceeds 512 KiB. Your draft was preserved.".into();return;
             }
         }
         let editing=action.is_edit();
@@ -220,12 +223,12 @@ impl Space {
             let value=self.prompt_editor.text();
             // The editor exposes a terminal newline even for an empty buffer.
             let value=value.strip_suffix('\n').unwrap_or(&value);
-            if prompt_fits(value){self.prompt=value.to_owned();}
-            else{self.prompt_editor=text_editor::Content::with_text(&self.prompt);self.status="Message exceeds 512 KiB. Your previous draft was preserved.".into();}
+            if prompt_fits(value){self.prompt=value.to_owned();self.prompt_notice.clear();}
+            else{self.prompt_editor=text_editor::Content::with_text(&self.prompt);self.prompt_notice="Message exceeds 512 KiB. Your previous draft was preserved.".into();}
         }
     }
     fn reset_chat(&mut self) {
-        self.send_on_start=false;self.thread=None;self.turn=None;self.transcript_limit=self.settings.history_chunk;self.rename_draft.clear();self.transcript.clear();self.output.clear();self.diff.clear();
+        self.prompt_epoch=self.prompt_epoch.wrapping_add(1);self.prompt_loading=false;self.prompt_notice.clear();self.send_on_start=false;self.thread=None;self.turn=None;self.transcript_limit=self.settings.history_chunk;self.rename_draft.clear();self.transcript.clear();self.output.clear();self.diff.clear();
         self.approvals.clear();self.proposed.clear();self.streamed=false;self.busy=false;
     }
     fn clear_account_context(&mut self){self.context=None;self.mutation_target=None;self.reset_chat();self.chats.clear();self.chat_cursor=None;self.chat_append=false;self.archived.clear();self.archive_cursor=None;self.archive_loaded=false;self.archive_append=false;self.plugins.clear();self.mcp_servers.clear();self.integration_status="Not loaded".into();self.quota_windows.clear();self.limits="Unavailable".into();self.models.clear();self.model_pages.clear();self.model_default=None;self.model_cursor=None;self.model_page_count=0;self.model=None;self.effort=None;self.workspace_write=false;self.clear_prompt();self.command.clear();self.search.clear();self.cwd=None;self.roots.clear();self.project_id=None;self.project_name.clear();self.project_roots.clear();self.project_edit=None;self.folder_name.clear();self.project.clear();self.pending.retain(|_,(p,_)|!matches!(p,Pending::List|Pending::Archived|Pending::Plugins|Pending::Mcp|Pending::Models|Pending::Limits));}
@@ -240,9 +243,9 @@ impl Space {
         } else {json!({"type":"readOnly"})}
     }
     fn chat_mutation_pending(&self)->bool{self.pending.values().any(|(p,_)|matches!(p,Pending::ArchiveChat|Pending::RestoreChat|Pending::RenameChat|Pending::DeleteChat|Pending::Logout))}
-    fn switch_allowed(&self)->bool{!self.discovering_accounts&&!self.busy&&!self.command_busy&&!self.update_installing&&!self.picker_busy&&self.login_started.is_none()&&!self.pending.values().any(|(p,_)|matches!(p,Pending::Login|Pending::CancelLogin|Pending::Logout|Pending::ArchiveChat|Pending::RestoreChat|Pending::RenameChat|Pending::DeleteChat))}
+    fn switch_allowed(&self)->bool{!self.prompt_loading&&!self.discovering_accounts&&!self.busy&&!self.command_busy&&!self.update_installing&&!self.picker_busy&&self.login_started.is_none()&&!self.pending.values().any(|(p,_)|matches!(p,Pending::Login|Pending::CancelLogin|Pending::Logout|Pending::ArchiveChat|Pending::RestoreChat|Pending::RenameChat|Pending::DeleteChat))}
     fn can_install(&self)->bool{self.switch_allowed()&&!self.photo_busy&&!self.update_busy&&!self.update_installed&&self.prompt.trim().is_empty()&&self.auth_url.is_none()&&self.approvals.is_empty()}
-    fn project_ready(&self)->bool { self.ready && self.account_verified && !self.update_installing && !self.busy && !self.command_busy && !self.chat_mutation_pending() }
+    fn project_ready(&self)->bool { self.ready && self.account_verified && !self.prompt_loading && !self.update_installing && !self.busy && !self.command_busy && !self.chat_mutation_pending() }
     fn context_allowed(&self)->bool{self.project_switch_allowed()&&!self.chat_mutation_pending()}
     fn target_info(&self,t:&ContextTarget)->Option<(String,bool)>{match t{ContextTarget::Chat(id)=>self.chats.iter().find(|c|c.id==*id).map(|c|(c.label.clone(),false)).or_else(||self.archived.iter().find(|c|c.id==*id).map(|c|(c.label.clone(),true))),ContextTarget::Project(id)=>self.settings.projects[self.settings.active_profile].iter().find(|p|p.id==*id).map(|p|(p.name.clone(),p.archived))}}
     fn chat_mutate(&mut self,p:Pending,id:String,name:Option<String>){
@@ -548,8 +551,37 @@ impl Space {
             Message::Effort(v) if !self.busy=>{self.effort=Some(v);self.settings.effort=self.effort.clone();self.save();},
             Message::Write(v) if self.project_ready()=>{self.workspace_write=v&&projects::write_safe(&self.roots);if v&&!self.workspace_write{self.status="Write access requires a scoped project folder, not a whole disk or system directory.".into();}},
             Message::PromptEdit(action)=>self.edit_prompt(action),
-            Message::Send if self.project_ready()&&!self.prompt.trim().is_empty()=>{
-                if self.thread.is_none(){self.start_chat(true);}else{self.send_prompt();}
+            Message::PastePrompt if self.can_edit_prompt()=>{
+                self.prompt_loading=true;let epoch=self.prompt_epoch;self.prompt_notice="Reading clipboard…".into();
+                return iced::clipboard::read().map(move|v|Message::PromptClipboard(epoch,v));
+            }
+            Message::PromptClipboard(epoch,value) if epoch==self.prompt_epoch&&self.prompt_loading=>{
+                if let Some(s)=value.filter(|s|!s.is_empty()){return Task::done(Message::PromptLoaded(epoch,Ok(Some(s))));}
+                return Task::perform(async{tokio::task::spawn_blocking(prompt_io::desktop_clipboard).await.map_err(|_|"Clipboard worker failed.".to_owned()).and_then(|r|r)},move|r|Message::PromptLoaded(epoch,r));
+            }
+            Message::LoadPrompt if self.can_edit_prompt()=>{
+                self.prompt_loading=true;let epoch=self.prompt_epoch;self.prompt_notice="Choose a UTF-8 text file…".into();
+                return Task::perform(async{tokio::task::spawn_blocking(prompt_io::choose).await.map_err(|_|"Text file worker failed.".to_owned()).and_then(|r|r)},move|r|Message::PromptLoaded(epoch,r));
+            }
+            Message::PromptLoaded(epoch,result) if epoch==self.prompt_epoch&&self.prompt_loading=>{
+                self.prompt_loading=false;
+                match result{
+                    Ok(Some(value))=>{
+                        let value=prompt_io::normalize(&value);
+                        if value.is_empty(){self.prompt_notice="No text found.".into();}
+                        else{
+                            self.edit_prompt(text_editor::Action::Edit(text_editor::Edit::Paste(std::sync::Arc::new(value))));
+                            if self.prompt_notice.is_empty(){self.prompt_notice=format!("Draft ready · {} bytes. Press Send or Enter.",self.prompt.len());}
+                        }
+                    },
+                    Ok(None)=>self.prompt_notice="No text received (or cancelled). Try copying again or Load text.".into(),
+                    Err(e)=>self.prompt_notice=e
+                }
+            }
+            Message::Send=>{
+                if self.prompt.trim().is_empty(){self.prompt_notice="Enter or paste a message first.".into();}
+                else if !self.project_ready(){self.prompt_notice="Cannot send yet: finish the active task or reconnect to Codex. Your draft is preserved.".into();}
+                else{self.prompt_notice.clear();if self.thread.is_none(){self.start_chat(true);}else{self.send_prompt();}if !self.busy{self.prompt_notice=self.status.clone();}}
             }
             Message::Stop=>{
                 if let (Some(thread),Some(turn))=(self.thread.clone(),self.turn.clone()) {
@@ -588,9 +620,9 @@ impl Space {
                     let event=match &self.session {Some(s)=>s.events.try_recv(),None=>break};
                     match event {
                         Ok(codex::Event::Frame(v))=>self.frame(v),
-                        Ok(codex::Event::Closed(e))=>{self.disconnect();self.status=e;break;}
+                        Ok(codex::Event::Closed(e))=>{self.recover_connection();self.status=e;break;}
                         Err(mpsc::TryRecvError::Empty)=>break,
-                        Err(mpsc::TryRecvError::Disconnected)=>{self.disconnect();self.status="Engine disconnected.".into();break;}
+                        Err(mpsc::TryRecvError::Disconnected)=>{self.recover_connection();self.status="Engine disconnected.".into();break;}
                     }
                 }
                 if self.ready&&!self.account_verified&&!self.busy&&self.auth_check_at.elapsed()>=Duration::from_secs(if self.login_started.is_some(){3}else{15}){self.read_account(false);}
@@ -604,7 +636,7 @@ impl Space {
                     self.finish_login();self.auth_notice="Account request timed out. Check login or reconnect.".into();self.status=self.auth_notice.clone();
                 }
                 if self.pending.values().any(|(_,t)|t.elapsed()>Duration::from_secs(75)) {
-                    self.disconnect();self.status="RPC timed out; reconnect to recover.".into();
+                    self.recover_connection();self.status="RPC timed out; reconnect to recover.".into();
                 }
             }
             _=>{}
@@ -624,7 +656,7 @@ impl Space {
                 Pending::Init=>self.disconnect(),
                 Pending::Login|Pending::CancelLogin=>{self.finish_login();self.auth_notice="Sign-in request failed. Try again or use the official device-code option if enabled for your account.".into();},
                 Pending::Account=>{self.auth_notice="Account verification failed. Use Check login to retry.".into();},
-                Pending::New|Pending::Resume|Pending::History|Pending::Turn=>{self.busy=false;self.turn=None;self.send_on_start=false;if pending==Pending::Turn{self.restore_failed_prompt();}},
+                Pending::New|Pending::Resume|Pending::History|Pending::Turn=>{self.busy=false;self.turn=None;self.send_on_start=false;if pending==Pending::Turn{self.restore_failed_prompt();}if matches!(pending,Pending::New|Pending::Turn){self.prompt_notice=format!("Codex rejected the request: {}",field(e,"message"));}},
                 Pending::Command=>self.command_busy=false,
                 Pending::Limits=>{self.limits="Not available for this account or engine.".into();self.quota_windows.clear();},
                 Pending::Plugins|Pending::Mcp=>self.integration_status=format!("Unavailable: {}",field(e,"message")),
@@ -649,7 +681,7 @@ impl Space {
                     self.account_verified=false;
                     self.account=if self.login_started.is_some(){"Waiting for browser confirmation".into()}else{"Signed out in Codex".into()};
                     if self.login_started.is_none(){
-                        self.clear_account_context();self.email.clear();self.workspace_name.clear();
+                        let draft=self.prompt.clone();self.clear_account_context();if self.settings.identities[idx].is_some()&&!draft.is_empty(){self.prompt_editor=text_editor::Content::with_text(&draft);self.prompt=draft;}self.email.clear();self.workspace_name.clear();
                         self.auth_notice="Codex has not confirmed an account. Browser sign-in alone is not enough.".into();
                         if self.adding_account&&!self.discovering_accounts{self.adding_account=false;self.begin_login(false);}
                     }
@@ -757,7 +789,7 @@ impl Space {
                 if pending==Pending::Resume && self.transcript.is_empty() {
                     if let Some(id)=self.thread.clone(){self.busy=self.rpc(Pending::History,"thread/turns/list",json!({"threadId":id,"limit":50,"sortDirection":"desc","itemsView":"full"}));}
                 }
-                let send=pending==Pending::New&&self.send_on_start;self.send_on_start=false;if send&&self.thread.is_some(){self.send_prompt();}
+                let send=pending==Pending::New&&self.send_on_start;self.send_on_start=false;if send{if self.thread.is_some(){self.send_prompt();if !self.busy{self.prompt_notice=self.status.clone();}}else{self.prompt_notice="Codex did not return a thread ID. Your draft is preserved.".into();}}
                 self.list();
             }
             Pending::History=>{
@@ -1219,13 +1251,25 @@ impl Space {
                 let radius=self.settings.input_radius;
                 let height=(self.prompt_editor.line_count().clamp(3,9) as f32*20.0+22.0).min(202.0);
                 let mut composer=text_editor(&self.prompt_editor).placeholder(if self.roots.is_empty(){"Message Codex…"}else{"Describe your task…"}).height(Length::Fixed(height)).padding(10).size(self.settings.chat_size).style(move|theme,status|{let mut s=text_editor::default(theme,status);s.border.radius=radius.into();s});
-                if self.project_ready(){composer=composer.on_action(Message::PromptEdit).key_binding(|event|{
-                    if event.status==text_editor::Status::Focused&&event.modifiers.control()&&event.key.as_ref()==iced::keyboard::Key::Named(iced::keyboard::key::Named::Enter){Some(text_editor::Binding::Custom(Message::Send))}else{text_editor::Binding::from_key_press(event)}
+                if self.can_edit_prompt(){composer=composer.on_action(Message::PromptEdit).key_binding(|event|{
+                    use iced::keyboard::{Key,key::Named};
+                    if event.status==text_editor::Status::Focused{
+                        match event.key.as_ref(){
+                            Key::Named(Named::Enter) if !event.modifiers.shift()=>return Some(text_editor::Binding::Custom(Message::Send)),
+                            Key::Character("v"|"V"|"м"|"М") if event.modifiers.command()&&!event.modifiers.alt()=>return Some(text_editor::Binding::Custom(Message::PastePrompt)),
+                            _=>{}
+                        }
+                    }
+                    text_editor::Binding::from_key_press(event)
                 });}
+                let mut paste=self.btn("Paste").style(self.button_style(1));let mut load=self.btn("Load text…").style(self.button_style(1));
+                if self.can_edit_prompt(){paste=paste.on_press(Message::PastePrompt);load=load.on_press(Message::LoadPrompt);}
+                let notice=if !self.prompt_notice.is_empty(){self.prompt_notice.as_str()}else if self.busy{"Codex is working. You can prepare the next message when submission completes."}else{"Enter to send · Shift+Enter for a new line"};
                 if self.account_verified{center=center.push(self.panel(column![
                     if self.settings.show_model_picker{column![row![model,effort].spacing(8)]}else{column![]},
                     composer,
-                    row![text(format!("Ctrl+Enter to send · {:.1} / 512 KiB",self.prompt.len() as f32/1024.0)).size(11),iced::widget::Space::with_width(Length::Fill),send,stop].spacing(8).wrap(),
+                    row![paste,load,iced::widget::Space::with_width(Length::Fill),text(format!("{:.1} / 512 KiB",self.prompt.len() as f32/1024.0)).size(11),send,stop].spacing(6).wrap(),
+                    text(notice).size(11),
                     if self.roots.is_empty(){column![]}else{column![checkbox("Allow workspace changes (network off)",self.workspace_write).on_toggle(Message::Write)]}
                 ].spacing(10),Length::Fill));}
             }
@@ -1288,6 +1332,20 @@ mod tests {
     #[test] fn older_projects_default_unarchived(){let p:projects::Project=serde_json::from_value(json!({"id":"old","name":"Old","roots":["/tmp"]})).unwrap();assert!(!p.archived);}
     #[test] fn long_multiline_prompt_limit(){let s="line of text\n".repeat(10000);assert!(s.len()>65536);assert!(prompt_fits(&s));assert!(!prompt_fits(&"x".repeat(MAX_PROMPT+1)));}
     #[test] fn quota_windows_are_labeled_by_duration(){assert_eq!(quota_label(300),"5-hour");assert_eq!(quota_label(10080),"Weekly");assert_ne!(quota_label(60),"5-hour");}
+    #[test] fn markdown_paste_and_first_turn_rpc(){
+        let mut s=Space::default();s.settings=Settings::default();s.ready=true;s.account_verified=true;
+        let dir=tempfile::tempdir().unwrap();s.cwd=Some(dir.path().to_string_lossy().into_owned());
+        let (session,rx)=codex::Session::mock();s.session=Some(session);
+        let source="# Етап 1\n\n- Перевір інструменти\n- Не запускай повну компіляцію\n\n".repeat(1300);
+        assert!(source.len()>65536);assert!(prompt_fits(&source));
+        let _=s.update(Message::PromptEdit(text_editor::Action::Edit(text_editor::Edit::Paste(std::sync::Arc::new(source.clone())))));
+        assert_eq!(s.prompt.trim_end(),source.trim_end());let actual=s.prompt.clone();
+        let _=s.update(Message::Send);let start=rx.try_recv().unwrap();assert_eq!(start["method"],"thread/start");assert!(s.busy);
+        s.frame(json!({"id":start["id"],"result":{"thread":{"id":"test-thread","turns":[]}}}));
+        let turn=rx.try_recv().unwrap();assert_eq!(turn["method"],"turn/start");assert_eq!(turn["params"]["input"][0]["text"],actual);
+        s.frame(json!({"id":turn["id"],"error":{"code":-32602,"message":"test rejection"}}));
+        assert_eq!(s.prompt,actual);assert!(s.prompt_notice.contains("test rejection"));
+    }
     #[test] fn default_is_read_only(){let s=Space::default();assert_eq!(s.sandbox()["type"],"readOnly");}
     #[test] fn history_formats_messages(){let t=json!({"turns":[{"items":[{"type":"userMessage","content":[{"type":"text","text":"Hello"}]},{"type":"agentMessage","text":"World"}]}]});let h=history(&t);assert!(h.contains("Hello")&&h.contains("World"));}
 }

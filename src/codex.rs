@@ -69,6 +69,7 @@ impl Session {
         Self { tx, events: receiver }
     }
 
+    #[cfg(test)]pub fn mock()->(Self,mpsc::Receiver<Value>){let (tx,rx)=mpsc::sync_channel(128);let (_event_tx,events)=mpsc::sync_channel(1);(Self{tx,events},rx)}
     pub fn send(&self, frame: Value) -> Result<(), String> {
         if frame.to_string().len()>MAX_FRAME{return Err("Request exceeds size limit.".into());}
         self.tx.try_send(frame).map_err(|_| "Codex connection is busy or closed.".to_owned())
