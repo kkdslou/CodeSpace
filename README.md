@@ -1,4 +1,4 @@
-# CodeSpace 0.9.0 — development preview
+# CodeSpace 0.10.0 — development preview
 
 Lightweight, customizable, unofficial Codex desktop client for Linux. Native Rust/Iced interface, no embedded browser engine.
 
@@ -32,12 +32,12 @@ MIT license. Not affiliated with OpenAI or GitHub. Account access and rate limit
 Download the CodeSpace-AppImage-x86_64 artifact from a successful [Linux build](https://github.com/kkdslou/CodeSpace/actions). Extract the ZIP, then:
 
 ```sh
-sha256sum -c CodeSpace-0.9.0-x86_64.AppImage.sha256
-chmod +x CodeSpace-0.9.0-x86_64.AppImage
-./CodeSpace-0.9.0-x86_64.AppImage
+sha256sum -c CodeSpace-0.10.0-x86_64.AppImage.sha256
+chmod +x CodeSpace-0.10.0-x86_64.AppImage
+./CodeSpace-0.10.0-x86_64.AppImage
 ```
 
-If FUSE is unavailable, use `./CodeSpace-0.9.0-x86_64.AppImage --appimage-extract-and-run`. No sudo or system upgrade is required by the application. The AppImage includes the unmodified official Codex 0.175.0 Linux package (Apache-2.0; upstream license and notice included). Select the default `codex` executable to use it, or enter an absolute path to your own compatible installation. Credentials stay with the official engine. GPU drivers, desktop integration, sign-in and real workspace operations still require target-system testing.
+If FUSE is unavailable, use `./CodeSpace-0.10.0-x86_64.AppImage --appimage-extract-and-run`. No sudo or system upgrade is required by the application. The AppImage includes the unmodified official Codex 0.175.0 Linux package (Apache-2.0; upstream license and notice included). Select the default `codex` executable to use it, or enter an absolute path to your own compatible installation. Credentials stay with the official engine. GPU drivers, desktop integration, sign-in and real workspace operations still require target-system testing.
 
 ## Appearance and updates
 
@@ -50,3 +50,7 @@ All buttons, inputs and menus use adjustable rounded corners. Settings live in t
 ## Responsive themes
 
 White, Gray and Black presets; visual swatches, HSV sliders, preview and HEX entry. The theme is cached instead of reconstructed on every update. Compact windows use a full-width sidebar drawer; wallpaper decoding and effects do not run on resize. Idle polling is slower, event batches have a time budget, and long transcripts initially render the latest 24 KB with an explicit Show earlier control (Copy retains the full buffered transcript). Desktop resize performance still requires measurement on the target GPU and compositor.
+
+## Settings center
+
+Thirteen grouped pages: account/login, usage, models, general, appearance, workspace, performance, archived chats, local data/privacy, installed plugins, MCP inventory, updates and diagnostics. Account and quota information are server-provided. Archive/restore and rename use official Codex RPCs. Integration pages are read-only inventories. Clearing recents does not remove project files. Official account controls, billing, voice and cloud computer are not implemented in this unofficial client. Local settings are independent of the AppImage.

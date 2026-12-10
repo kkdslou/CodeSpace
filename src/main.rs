@@ -69,9 +69,12 @@ impl std::fmt::Display for Chat {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Tab { Chat, Changes, Terminal, Settings }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Section { Appearance, Account, Workspace, Updates }
+enum Section { Account, Usage, Models, General, Appearance, Workspace, Performance, Archive, Data, Plugins, Mcp, Updates, About }
+impl std::fmt::Display for Section {
+    fn fmt(&self,f:&mut std::fmt::Formatter<'_>)->std::fmt::Result{f.write_str(match self{Self::Account=>"Account & login",Self::Usage=>"Usage",Self::Models=>"Models & reasoning",Self::General=>"General",Self::Appearance=>"Appearance",Self::Workspace=>"Workspace",Self::Performance=>"Performance",Self::Archive=>"Archived chats",Self::Data=>"Local data & privacy",Self::Plugins=>"Installed plugins",Self::Mcp=>"MCP servers",Self::Updates=>"Updates",Self::About=>"About & diagnostics"})}
+}
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Pending { Init, Account, Login, CancelLogin, Logout, Models, Limits, List, New, Resume, History, Turn, Stop, Command }
+enum Pending { Init, Account, Login, CancelLogin, Logout, Models, Limits, List, New, Resume, History, Turn, Stop, Command, Archived, ArchiveChat, RestoreChat, RenameChat, Plugins, Mcp }
 struct Approval { id:Value, description:String, allow:bool }
 struct Space {
     settings:Settings, project:String, cwd:Option<String>, session:Option<codex::Session>,
@@ -82,6 +85,7 @@ struct Space {
     approvals:VecDeque<Approval>, proposed:HashMap<String,String>,
     prompt:String, transcript:String, output:String, diff:String, streamed:bool,
     workspace_write:bool, tab:Tab, command:String, command_busy:bool, dirty:Option<Instant>,
+    email:String, workspace_name:String, quota_windows:Vec<(String,f32,String)>, archived:Vec<Chat>, archive_cursor:Option<String>, archive_append:bool, archive_loaded:bool, rename_draft:String, plugins:Vec<String>, mcp_servers:Vec<String>, integration_status:String,
     accent_draft:String, base_draft:String,
     ui_theme:Theme, color_target:bool, picker_hsv:[f32;3], window_width:f32, compact_drawer:bool, transcript_limit:usize,
     section:Section, search:String, photo_path:String, photo_handle:Option<image::Handle>, photo_busy:bool, photo_dirty:bool, photo_changed:Option<Instant>, picker_busy:bool, update_busy:bool, update_status:String,
@@ -89,17 +93,19 @@ struct Space {
 impl Default for Space {
     fn default()->Self {
         let settings=Settings::load();
-        let project=settings.recent.first().cloned().unwrap_or_default();
+        let project=if settings.restore_project{settings.recent.first().cloned().unwrap_or_default()}else{String::new()};
         let accent_draft=appearance::hex_string(appearance::accent(&settings.accent));
         let base_draft=appearance::hex_string(appearance::base(&settings.background));
         let ui_theme=appearance::theme(&settings);
         let picker_hsv=appearance::hsv(appearance::accent(&settings.accent));
+        let history_chunk=settings.history_chunk;
         Self {settings, project, cwd:None, session:None, next:1, pending:HashMap::new(), ready:false,
             status:"Start the local Codex engine.".into(), account:"Not connected".into(), auth_url:None, login_id:None, limits:"Unavailable".into(),
             models:vec![],model:None,effort:None,chats:vec![],thread:None,turn:None,busy:false,
             approvals:VecDeque::new(),proposed:HashMap::new(),prompt:String::new(),transcript:String::new(),output:String::new(),diff:String::new(),streamed:false,
             workspace_write:false,tab:Tab::Chat,command:String::new(),command_busy:false,dirty:None,
-            accent_draft,base_draft,ui_theme,color_target:false,picker_hsv,window_width:1220.0,compact_drawer:false,transcript_limit:24000,section:Section::Appearance,search:String::new(),photo_path:String::new(),photo_handle:None,photo_busy:false,photo_dirty:false,photo_changed:None,picker_busy:false,update_busy:false,update_status:"Check manually for new releases.".into() }
+            email:String::new(),workspace_name:String::new(),quota_windows:vec![],archived:vec![],archive_cursor:None,archive_append:false,archive_loaded:false,rename_draft:String::new(),plugins:vec![],mcp_servers:vec![],integration_status:"Not loaded".into(),
+            accent_draft,base_draft,ui_theme,color_target:false,picker_hsv,window_width:1220.0,compact_drawer:false,transcript_limit:history_chunk,section:Section::Appearance,search:String::new(),photo_path:String::new(),photo_handle:None,photo_busy:false,photo_dirty:false,photo_changed:None,picker_busy:false,update_busy:false,update_status:"Check manually for new releases.".into() }
     }
 }
 #[derive(Debug, Clone)]
@@ -109,13 +115,14 @@ enum Message {
     Prompt(String), Send, Stop, Approve(Value,bool), Tab(Tab), Command(String), RunCommand,
     Opacity(f32), Radius(f32), Accent(String), LowPower(bool), Save,
     ButtonRadius(f32), InputRadius(f32), SidebarWidth(f32), UiScale(f32), ChatSize(f32), Spacing(f32), Borders(bool), SidebarVisible(bool), PhotoFit(String), FontFamily(String), ShowStatus(bool), AccentDraft(String), BaseDraft(String), ApplyAccent, ApplyBase,
+    RestoreProject(bool), ShowEmail(bool), HistoryChunk(String), IdlePoll(String), LoadArchive(bool), ArchiveCurrent, RestoreChat(String), RenameDraft(String), RenameCurrent, RefreshPlugins, RefreshMcp, OpenConfig, ClearRecent, CopyDiagnostics,
     Resize(f32), ToggleSidebar, ColorTarget(bool), ColorChannel(usize,f32), MoreHistory,
     Startup, Section(Section), Search(String), Background(String), PhotoPath(String), Pick(bool), Picked(bool,Result<Option<String>,String>), ImportPhoto, Imported(Result<(),String>), PhotoRendered(Result<image::Handle,String>), Blur(f32), Dim(f32), RemovePhoto, AutoConnect(bool), ResetAppearance, CopyChat, OpenFolder, CheckUpdates, UpdateResult(Result<String,String>), OpenReleases,
 }
 impl Space {
     fn subscription(&self)->Subscription<Message> {
         let tick=if self.session.is_some() || self.dirty.is_some() || self.photo_dirty {
-            iced::time::every(Duration::from_millis(if self.busy||self.command_busy {60} else if self.dirty.is_some()||self.photo_dirty||!self.pending.is_empty(){200}else{500})).map(|_|Message::Tick)
+            iced::time::every(Duration::from_millis(if self.busy||self.command_busy {60} else if self.dirty.is_some()||self.photo_dirty||!self.pending.is_empty(){200}else{self.settings.idle_poll_ms})).map(|_|Message::Tick)
         } else { Subscription::none() };
         Subscription::batch([tick,iced::window::resize_events().map(|(_,size)|Message::Resize(size.width))])
     }
@@ -152,13 +159,13 @@ impl Space {
         }
     }
     fn reset_chat(&mut self) {
-        self.thread=None;self.turn=None;self.transcript_limit=24000;self.transcript.clear();self.output.clear();self.diff.clear();
+        self.thread=None;self.turn=None;self.transcript_limit=self.settings.history_chunk;self.rename_draft.clear();self.transcript.clear();self.output.clear();self.diff.clear();
         self.approvals.clear();self.proposed.clear();self.streamed=false;self.busy=false;
     }
     fn disconnect(&mut self) {
         self.session=None;self.ready=false;self.pending.clear();self.auth_url=None;self.login_id=None;
         self.busy=false;self.command_busy=false;self.turn=None;self.thread=None;self.approvals.clear();
-        self.account="Disconnected".into();self.limits="Unavailable".into();self.models.clear();self.model=None;self.effort=None;
+        self.account="Disconnected".into();self.email.clear();self.workspace_name.clear();self.quota_windows.clear();self.archived.clear();self.archive_cursor=None;self.archive_loaded=false;self.plugins.clear();self.mcp_servers.clear();self.integration_status="Not loaded".into();self.limits="Unavailable".into();self.models.clear();self.model=None;self.effort=None;
     }
     fn sandbox(&self)->Value {
         if self.workspace_write {
@@ -182,7 +189,39 @@ impl Space {
             Message::ToggleSidebar=>{if self.compact(){self.compact_drawer=!self.compact_drawer;}else{self.settings.sidebar_visible=!self.settings.sidebar_visible;self.dirty=Some(Instant::now());}}
             Message::ColorTarget(v)=>{self.color_target=v;self.picker_hsv=appearance::hsv(if v{appearance::base(&self.settings.background)}else{appearance::accent(&self.settings.accent)});}
             Message::ColorChannel(i,v)=>{if i<3{self.picker_hsv[i]=v;let hex=appearance::hex_string(appearance::from_hsv(self.picker_hsv));if self.color_target{self.base_draft=hex;}else{self.accent_draft=hex;}}}
-            Message::MoreHistory=>self.transcript_limit=(self.transcript_limit+24000).min(MAX_TEXT),
+            Message::MoreHistory=>self.transcript_limit=(self.transcript_limit+self.settings.history_chunk).min(MAX_TEXT),
+            Message::RestoreProject(v)=>{self.settings.restore_project=v;self.save();}
+            Message::ShowEmail(v)=>{self.settings.show_email=v;self.save();}
+            Message::HistoryChunk(v)=>{if let Ok(n)=v.parse::<usize>(){self.settings.history_chunk=n.clamp(8000,64000);self.transcript_limit=self.settings.history_chunk;self.save();}}
+            Message::IdlePoll(v)=>{if let Ok(n)=v.parse::<u64>(){self.settings.idle_poll_ms=n.clamp(250,1500);self.save();}}
+            Message::LoadArchive(more) if self.ready&&!self.pending.values().any(|(p,_)|*p==Pending::Archived)=>{
+                if !more||self.archive_cursor.is_some(){
+                    let cursor=if more{self.archive_cursor.clone()}else{None};
+                    self.archive_append=more;
+                    self.rpc(Pending::Archived,"thread/list",json!({"archived":true,"limit":40,"cursor":cursor,"currentAccountOnly":true}));
+                }
+            }
+            Message::ArchiveCurrent if self.project_ready()&&!self.pending.values().any(|(p,_)|*p==Pending::ArchiveChat)=>{
+                if let Some(id)=self.thread.clone(){self.rpc(Pending::ArchiveChat,"thread/archive",json!({"threadId":id}));}
+            }
+            Message::RestoreChat(id) if self.ready&&!self.busy&&!self.command_busy&&!self.pending.values().any(|(p,_)|*p==Pending::RestoreChat)=>{
+                if self.archived.iter().any(|t|t.id==id){self.rpc(Pending::RestoreChat,"thread/unarchive",json!({"threadId":id}));}
+            }
+            Message::RenameDraft(v)=>self.rename_draft=v,
+            Message::RenameCurrent if self.project_ready()&&!self.pending.values().any(|(p,_)|*p==Pending::RenameChat)=>{
+                if let Some(id)=self.thread.clone(){let name=self.rename_draft.trim().chars().take(120).collect::<String>();if !name.is_empty(){self.rpc(Pending::RenameChat,"thread/name/set",json!({"threadId":id,"name":name}));}}
+            }
+            Message::RefreshPlugins if self.ready&&!self.busy&&!self.pending.values().any(|(p,_)|*p==Pending::Plugins)=>{
+                self.integration_status="Loading installed plugins…".into();
+                self.rpc(Pending::Plugins,"plugin/installed",json!({"cwds":self.cwd.as_ref().map(|p|vec![p])}));
+            }
+            Message::RefreshMcp if self.ready&&!self.busy&&!self.pending.values().any(|(p,_)|*p==Pending::Mcp)=>{
+                self.integration_status="Loading MCP servers…".into();
+                self.rpc(Pending::Mcp,"mcpServerStatus/list",json!({"limit":40,"detail":"toolsAndAuthOnly","threadId":self.thread}));
+            }
+            Message::OpenConfig=>{if let Some(path)=settings::file().and_then(|p|p.parent().map(|p|p.to_path_buf())){if let Err(e)=std::fs::create_dir_all(&path){self.status=e.to_string();}else{open_external(&path.to_string_lossy(),&mut self.status);}}}
+            Message::ClearRecent=>{self.settings.recent.clear();self.save();self.status="Recent project list cleared.".into();}
+            Message::CopyDiagnostics=>return iced::clipboard::write(format!("CodeSpace {}\nOS: {}\nArchitecture: {}\nEngine: {}\nTheme: {}\nModels available: {}\nLow power: {}\nWindow width: {:.0}",env!("CARGO_PKG_VERSION"),std::env::consts::OS,std::env::consts::ARCH,if self.ready{"connected"}else{"disconnected"},self.settings.background,self.models.len(),self.settings.low_power,self.window_width)),
             Message::Startup=>{let mut tasks=vec![];if self.settings.auto_connect{tasks.push(Task::done(Message::Connect));}if self.settings.photo&&!self.settings.low_power{tasks.push(self.render_photo());}return Task::batch(tasks);}
             Message::ButtonRadius(v)=>{self.settings.button_radius=v;self.dirty=Some(Instant::now());}
             Message::InputRadius(v)=>{self.settings.input_radius=v;self.dirty=Some(Instant::now());}
@@ -224,7 +263,7 @@ impl Space {
             Message::Connect if self.session.is_none()=>{
                 self.session=Some(codex::Session::start(self.settings.binary.clone()));
                 self.status="Connecting…".into();
-                self.rpc(Pending::Init,"initialize",json!({"clientInfo":{"name":"codespace","title":"CodeSpace","version":"0.9.0"}}));
+                self.rpc(Pending::Init,"initialize",json!({"clientInfo":{"name":"codespace","title":"CodeSpace","version":"0.10.0"}}));
             }
             Message::Disconnect=>{self.disconnect();self.status="Disconnected.".into();}
             Message::Refresh if self.ready && !self.busy=>{self.refresh();self.list();}
@@ -346,7 +385,8 @@ impl Space {
                 Pending::Init=>self.disconnect(),
                 Pending::New|Pending::Resume|Pending::History|Pending::Turn=>{self.busy=false;self.turn=None;},
                 Pending::Command=>self.command_busy=false,
-                Pending::Limits=>self.limits="Not available for this account or engine.".into(),
+                Pending::Limits=>{self.limits="Not available for this account or engine.".into();self.quota_windows.clear();},
+                Pending::Plugins|Pending::Mcp=>self.integration_status=format!("Unavailable: {}",field(e,"message")),
                 _=>{}
             }
             self.status=format!("Request failed: {}",field(e,"message"));return;
@@ -360,6 +400,7 @@ impl Space {
             Pending::Account=>{
                 let a=&r["account"];
                 self.account=if a.is_null() {"Signed out".into()} else {format!("{} · {}",field(a,"type"),field(a,"planType"))};
+                self.email=field(a,"email").to_owned();self.workspace_name=field(a,"workspaceName").to_owned();
             }
             Pending::Login=>{
                 let url=field(r,"authUrl");
@@ -368,7 +409,7 @@ impl Space {
                 else {self.status="No trusted browser URL returned.".into();}
             }
             Pending::CancelLogin=>{self.login_id=None;self.auth_url=None;}
-            Pending::Logout=>{self.reset_chat();self.chats.clear();self.pending.retain(|_,(p,_)| *p!=Pending::List);self.auth_url=None;self.login_id=None;self.models.clear();self.model=None;self.effort=None;self.refresh();}
+            Pending::Logout=>{self.email.clear();self.workspace_name.clear();self.quota_windows.clear();self.archived.clear();self.archive_cursor=None;self.archive_loaded=false;self.plugins.clear();self.mcp_servers.clear();self.reset_chat();self.chats.clear();self.pending.retain(|_,(p,_)| *p!=Pending::List);self.auth_url=None;self.login_id=None;self.models.clear();self.model=None;self.effort=None;self.refresh();}
             Pending::Models=>{
                 self.models=r["data"].as_array().map(|a|a.iter().filter_map(|m|{
                     let id=m["model"].as_str().or_else(||m["id"].as_str())?;
@@ -388,6 +429,27 @@ impl Space {
                     let name=t["name"].as_str().filter(|s|!s.is_empty()).or_else(||t["preview"].as_str().filter(|s|!s.is_empty())).unwrap_or(id);
                     Some(Chat{id:id.into(),label:name.chars().take(45).collect()})
                 }).collect()).unwrap_or_default();
+            }
+            Pending::Archived=>{
+                if !self.archive_append{self.archived.clear();}
+                if let Some(items)=r["data"].as_array(){for t in items{
+                    if let Some(id)=t["id"].as_str(){if !self.archived.iter().any(|c|c.id==id){let name=t["name"].as_str().filter(|s|!s.is_empty()).or_else(||t["preview"].as_str().filter(|s|!s.is_empty())).unwrap_or(id);
+                        self.archived.push(Chat{id:id.into(),label:name.chars().take(100).collect()});}}
+                }}
+                self.archive_cursor=r["nextCursor"].as_str().map(str::to_owned);self.archive_loaded=true;
+            }
+            Pending::ArchiveChat=>{self.reset_chat();self.list();self.status="Chat archived.".into();return self.load_archive_now();}
+            Pending::RestoreChat=>{self.list();self.status="Chat restored.".into();return self.load_archive_now();}
+            Pending::RenameChat=>{self.rename_draft.clear();self.list();self.status="Chat renamed.".into();}
+            Pending::Plugins=>{
+                self.plugins.clear();
+                if let Some(markets)=r["marketplaces"].as_array(){for market in markets{if let Some(items)=market["plugins"].as_array(){for plugin in items{if plugin["installed"].as_bool()==Some(true){self.plugins.push(format!("{}  ·  {}  ·  {}",field(plugin,"name"),plugin["localVersion"].as_str().or_else(||plugin["version"].as_str()).unwrap_or("version unavailable"),if plugin["enabled"].as_bool()==Some(true){"Enabled"}else{"Disabled"}));}}}}}
+                self.plugins.sort();self.plugins.dedup();self.integration_status=format!("{} installed plugins",self.plugins.len());
+            }
+            Pending::Mcp=>{
+                self.mcp_servers.clear();
+                if let Some(items)=r["data"].as_array(){for v in items{let tools=v["tools"].as_object().map(|t|t.len()).unwrap_or(0);self.mcp_servers.push(format!("{}  ·  {} tools  ·  {}",field(v,"name"),tools,v["authStatus"].as_str().unwrap_or("auth status unavailable")));}}
+                self.mcp_servers.sort();self.integration_status=if r["nextCursor"].is_string(){format!("{} servers shown · more available",self.mcp_servers.len())}else{format!("{} servers",self.mcp_servers.len())};
             }
             Pending::New|Pending::Resume=>{
                 self.thread=r["thread"]["id"].as_str().map(str::to_owned);self.busy=false;
@@ -412,11 +474,16 @@ impl Space {
             }
         }
     }
+    fn load_archive_now(&mut self){self.archive_append=false;self.rpc(Pending::Archived,"thread/list",json!({"archived":true,"limit":40,"currentAccountOnly":true}));}
     fn show_limits(&mut self,r:&Value) {
-        let mut parts=vec![];
+        let mut parts=vec![];self.quota_windows.clear();
         for k in ["primary","secondary"] {
             if let Some(p)=r[k]["usedPercent"].as_f64() {
-                parts.push(format!("{}: {:.0}% remaining",k,(100.0-p).clamp(0.0,100.0)));
+                let remaining=(100.0-p).clamp(0.0,100.0);
+                parts.push(format!("{}: {:.0}% remaining",k,remaining));
+                let label=r[k]["windowDurationMins"].as_i64().map(|m|if m>=1440{format!("{} day window",m/1440)}else if m>=60{format!("{} hour window",m/60)}else{format!("{m} minute window")}).unwrap_or_else(||k.into());
+                let reset=r[k]["resetsAt"].as_i64().map(|t|{let now=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs() as i64;let left=t.saturating_sub(now).max(0)/60;format!("Resets in {} h {} min",left/60,left%60)}).unwrap_or_else(||"Reset time unavailable".into());
+                self.quota_windows.push((label,remaining as f32,reset));
             }
         }
         self.limits=if parts.is_empty() {"No quota data returned".into()} else {parts.join(" · ")};
@@ -533,8 +600,8 @@ impl Space {
     fn nav<'a>(&self,label:&'a str,tab:Tab)->iced::widget::Button<'a,Message>{
         self.btn(text(label).size(14)).padding([10,16]).style(self.button_style(if self.tab==tab{0}else{2})).on_press(Message::Tab(tab))
     }
-    fn section_button<'a>(&self,label:&'a str,section:Section)->iced::widget::Button<'a,Message>{
-        self.btn(text(label).size(14)).padding([9,14]).style(self.button_style(if self.section==section{0}else{2})).on_press(Message::Section(section))
+    fn section_button<'a>(&self,label:&str,section:Section)->iced::widget::Button<'a,Message>{
+        self.btn(text(label.to_owned()).size(13)).padding([8,10]).style(self.button_style(if self.section==section{1}else{2})).on_press(Message::Section(section))
     }
     fn account_view(&self)->Element<'_,Message>{
         let mut engine=self.input("Codex executable",&self.settings.binary).padding(11);
@@ -580,9 +647,58 @@ impl Space {
         ].spacing(8).into()
     }
     fn settings_view(&self)->Element<'_,Message>{
-        let options=row![self.section_button("Appearance",Section::Appearance),self.section_button("Account",Section::Account),self.section_button("Workspace",Section::Workspace),self.section_button("Updates",Section::Updates)].spacing(8).wrap();
+        let groups:[(&str,&[Section]);5]=[
+            ("Account",&[Section::Account,Section::Usage,Section::Models]),
+            ("App",&[Section::General,Section::Appearance,Section::Workspace,Section::Performance]),
+            ("Data & privacy",&[Section::Archive,Section::Data]),
+            ("Integrations",&[Section::Plugins,Section::Mcp]),
+            ("About",&[Section::Updates,Section::About])
+        ];
+        let sections=groups.iter().flat_map(|(_,s)|s.iter().copied()).collect::<Vec<_>>();
+        let mut menu=column![text("Settings").size(23)].spacing(5);
+        for (group,items) in groups{menu=menu.push(container(text(group).size(11)).padding([10,8]));for section in items{menu=menu.push(self.section_button(&section.to_string(),*section).width(Length::Fill));}}
+        let narrow=self.window_width/self.settings.ui_scale<1050.0;
         let body:Element<'_,Message>=match self.section{
-            Section::Account=>self.account_view(),
+            Section::Account=>column![self.account_view(),checkbox("Show email address",self.settings.show_email).on_toggle(Message::ShowEmail),text(if self.settings.show_email{self.email.as_str()}else{"Email hidden"}).size(14),text(if self.workspace_name.is_empty(){"Workspace unavailable"}else{self.workspace_name.as_str()}).size(14),text("Credentials are managed by the official Codex engine.").size(12)].spacing(12).into(),
+            Section::Usage=>{
+                let mut body=column![text("Usage").size(26),text(&self.account).size(15),text(&self.limits).size(14)].spacing(14);
+                for (name,remaining,reset) in &self.quota_windows{body=body.push(self.panel(column![text(name).size(17),text(format!("{:.0}% remaining",remaining)).size(20),iced::widget::progress_bar(0.0..=100.0,*remaining),text(reset).size(12)].spacing(9),Length::Fill));}
+                let mut refresh=self.btn("Refresh usage");if self.ready&&!self.busy{refresh=refresh.on_press(Message::Refresh);}
+                body.push(refresh).push(text("Limits are supplied by Codex; unavailable values are not estimated.").size(12)).into()
+            }
+            Section::Models=>{
+                let efforts=self.model.as_ref().map(|m|m.efforts.clone()).unwrap_or_default();
+                let mut refresh=self.btn("Refresh models");if self.ready&&!self.busy{refresh=refresh.on_press(Message::Refresh);}
+                let mut body=column![text("Models & reasoning").size(26),text("Default model").size(14),self.pick(self.models.clone(),self.model.clone(),Message::Model).placeholder("Engine default").width(Length::Fill),text("Reasoning effort").size(14),self.pick(efforts,self.effort.clone(),Message::Effort).placeholder("Default").width(Length::Fill),refresh,text(format!("{} models reported by the engine",self.models.len())).size(13)].spacing(12);
+                for model in &self.models{body=body.push(self.panel(column![text(&model.label).size(16),text(model.efforts.join(" · ")).size(12)].spacing(4),Length::Fill));}
+                body.into()
+            }
+            Section::General=>column![text("General").size(26),checkbox("Connect automatically",self.settings.auto_connect).on_toggle(Message::AutoConnect),checkbox("Restore last project on launch",self.settings.restore_project).on_toggle(Message::RestoreProject),checkbox("Show connection status",self.settings.show_status).on_toggle(Message::ShowStatus),checkbox("Show sidebar",self.settings.sidebar_visible).on_toggle(Message::SidebarVisible),text("Preferences are saved automatically.").size(12)].spacing(16).into(),
+            Section::Performance=>column![text("Performance").size(26),checkbox("Low-power mode",self.settings.low_power).on_toggle(Message::LowPower),text("Initial chat display budget (bytes)").size(14),self.pick(["8000","16000","24000","48000","64000"].map(str::to_owned).to_vec(),Some(self.settings.history_chunk.to_string()),Message::HistoryChunk).width(Length::Fill),text("Idle event interval (ms)").size(14),self.pick(["250","500","1000","1500"].map(str::to_owned).to_vec(),Some(self.settings.idle_poll_ms.to_string()),Message::IdlePoll).width(Length::Fill),text("Active requests keep their faster polling rate. Lower history budgets reduce text layout work; earlier buffered text remains available.").size(13)].spacing(14).into(),
+            Section::Archive=>{
+                let mut body=column![text("Archived chats").size(26),text("Archive or restore conversations in the official Codex history.").size(13)].spacing(12);
+                let mut load=self.btn("Refresh archive");if self.ready{load=load.on_press(Message::LoadArchive(false));}
+                let mut archive=self.btn("Archive current chat").style(self.button_style(1));if self.project_ready()&&self.thread.is_some(){archive=archive.on_press(Message::ArchiveCurrent);}
+                body=body.push(row![load,archive].spacing(8).wrap());
+                if self.archive_loaded&&self.archived.is_empty(){body=body.push(text("No archived chats found."));}
+                for c in &self.archived{let mut restore=self.btn("Restore").style(self.button_style(1));if self.ready&&!self.busy{restore=restore.on_press(Message::RestoreChat(c.id.clone()));}body=body.push(self.panel(row![text(&c.label).width(Length::Fill),restore].spacing(8),Length::Fill));}
+                if self.archive_cursor.is_some(){body=body.push(self.btn("Load more").on_press(Message::LoadArchive(true)));}
+                body.into()
+            }
+            Section::Data=>column![text("Local data & privacy").size(26),text("CodeSpace preferences and imported wallpaper stay in the local configuration directory. Codex manages its own account credentials and conversation history.").size(14),text(format!("{} recent projects",self.settings.recent.len())).size(14),row![self.btn("Open local settings folder").on_press(Message::OpenConfig),self.btn("Clear recent projects").style(self.button_style(1)).on_press(Message::ClearRecent)].spacing(8).wrap(),self.btn("Copy current buffered chat").style(self.button_style(1)).on_press(Message::CopyChat),text("Clearing recent projects does not delete project files or Codex chats. Server-side privacy and account controls remain in the official service.").size(13)].spacing(14).into(),
+            Section::Plugins=>{
+                let mut refresh=self.btn("Load installed plugins");if self.ready&&!self.busy{refresh=refresh.on_press(Message::RefreshPlugins);}
+                let mut body=column![text("Installed plugins").size(26),refresh,text(&self.integration_status).size(13)].spacing(12);
+                for item in &self.plugins{body=body.push(self.panel(text(item).size(14),Length::Fill));}
+                body.push(text("Inventory only. No automatic installation or permission changes.").size(12)).into()
+            }
+            Section::Mcp=>{
+                let mut refresh=self.btn("Load MCP servers");if self.ready&&!self.busy{refresh=refresh.on_press(Message::RefreshMcp);}
+                let mut body=column![text("MCP servers").size(26),refresh,text(&self.integration_status).size(13)].spacing(12);
+                for item in &self.mcp_servers{body=body.push(self.panel(text(item).size(14),Length::Fill));}
+                body.push(text("Reports server names, tool counts and authentication status. Tool execution and authorization are not changed here.").size(12)).into()
+            }
+            Section::About=>column![text("CodeSpace").size(28),text(concat!("Version ",env!("CARGO_PKG_VERSION"))).size(17),text(format!("{} · {}",std::env::consts::OS,std::env::consts::ARCH)),text(if self.ready{"Codex engine connected"}else{"Codex engine disconnected"}),text("Unofficial native client · Rust + Iced · MIT"),self.btn("Copy diagnostics").on_press(Message::CopyDiagnostics),text("Diagnostics exclude credentials, email, project paths and chat content.").size(12)].spacing(14).into(),
             Section::Appearance=>{
                 let mut choose=self.btn("Browse…").style(self.button_style(1));if !self.picker_busy&&!self.photo_busy{choose=choose.on_press(Message::Pick(false));}
                 let mut import=self.btn("Apply photo");if !self.photo_busy&&!self.photo_path.trim().is_empty(){import=import.on_press(Message::ImportPhoto);}
@@ -617,6 +733,7 @@ impl Space {
             }
             Section::Workspace=>column![text("Workspace").size(26),text("Project folder").size(16),
                 text(self.cwd.as_deref().unwrap_or("No project selected")).size(14),
+                text("Current chat name").size(14),row![self.input("New name",&self.rename_draft).on_input(Message::RenameDraft).width(Length::Fill),self.btn("Rename").on_press(Message::RenameCurrent)].spacing(8),
                 row![self.btn("Choose folder").on_press(Message::Pick(true)),self.btn("Open folder").style(self.button_style(1)).on_press(Message::OpenFolder)].spacing(8),
                 checkbox("Allow changes inside selected project (network off)",self.workspace_write).on_toggle(Message::Write),
                 text("Read-only by default. Workspace write access must be enabled for each session. Unsupported escalation requests are declined.").size(13)].spacing(14).into(),
@@ -627,7 +744,8 @@ impl Space {
                     text("Update discovery is ready. Automatic download, signature verification and replacement are not enabled yet.").size(13)].spacing(16).into()
             }
         };
-        column![options,self.panel(scrollable(body).height(Length::Fill),Length::Fill).height(Length::Fill)].spacing(12).height(Length::Fill).into()
+        let content=self.panel(scrollable(body).height(Length::Fill),Length::Fill).height(Length::Fill);
+        if narrow{column![self.pick(sections,Some(self.section),Message::Section).width(Length::Fill),content].spacing(10).height(Length::Fill).into()}else{row![self.panel(scrollable(menu).height(Length::Fill),Length::Fixed(205.0)).height(Length::Fill),content].spacing(12).height(Length::Fill).into()}
     }
     fn view(&self)->Element<'_,Message> {
         let mut choose=self.btn("…").style(self.button_style(1)).padding(10);
