@@ -90,3 +90,5 @@ Codex shows local threads visible to the current account across projects, with r
 ## Account connection recovery (0.19.0)
 
 Codex account/read is rechecked while sign-in is pending; browser completion invalidates older pending account reads. The sign-in page opens automatically, and Check login retries verification. The official device-code flow is available only when enabled by OpenAI/account policy. Temporary signed-out responses no longer erase saved profile metadata or recent-project preferences. Unverifiable identities remain locked rather than exposing another account's history. Sign-in controls remain visible in the chat area; disconnected composer is hidden. Real browser callback and multi-account authorization require testing on the target device.
+
+AppImage packaging derives its output name and smoke-test version from Cargo.toml, preventing obsolete version checks. Regression tests cover pending sign-in and stale account responses.

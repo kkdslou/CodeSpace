@@ -2,7 +2,9 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
-OUT="$ROOT/CodeSpace-0.19.0-x86_64.AppImage"
+VERSION="$(sed -n 's/^version = "\([0-9][0-9.]*\)"$/\1/p' Cargo.toml | head -n 1)"
+[[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Invalid Cargo package version" >&2; exit 1; }
+OUT="$ROOT/CodeSpace-$VERSION-x86_64.AppImage"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 APPDIR="$WORK/CodeSpace.AppDir"
@@ -39,7 +41,7 @@ mkdir "$WORK/check"
 EXTRACTED="$WORK/check/squashfs-root"
 test -x "$EXTRACTED/AppRun"
 test -x "$EXTRACTED/usr/bin/codespace"
-"$EXTRACTED/AppRun" --version | grep -Fx "CodeSpace 0.18.0"
+"$EXTRACTED/AppRun" --version | grep -Fx "CodeSpace $VERSION"
 bash "$ROOT/scripts/check-restart.sh" "$EXTRACTED/AppRun"
 test -f "$EXTRACTED/codespace.desktop"
 test -f "$EXTRACTED/usr/share/licenses/codex/LICENSE"

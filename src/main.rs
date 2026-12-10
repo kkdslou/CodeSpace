@@ -1237,6 +1237,22 @@ impl Space {
 mod tests {
     use super::*;
     #[test] fn text_limit_preserves_utf8(){let mut s=String::new();append(&mut s,"абвгд",5);assert!(s.len()<=5);assert!(s.ends_with('д'));}
+    #[test] fn pending_signin_preserves_profile_preferences(){
+        let mut s=Space::default();s.settings=Settings::default();
+        s.settings.identities[0]=profiles::Identity::from_response(&json!({"account":{"type":"chatgpt","email":"test@example.invalid","planType":"plus"}}));
+        s.settings.recent.push("/test/project".into());
+        s.login_started=Some(Instant::now());s.login_id=Some("login-test".into());s.pending.insert(12,(Pending::Account,Instant::now()));
+        s.frame(json!({"id":12,"result":{"account":null,"requiresOpenaiAuth":true}}));
+        assert!(s.settings.identities[0].is_some());assert_eq!(s.settings.recent,vec!["/test/project"]);assert!(s.login_started.is_some());assert!(!s.account_verified);
+    }
+    #[test] fn browser_callback_discards_stale_account_read(){
+        let mut s=Space::default();s.settings=Settings::default();
+        s.login_started=Some(Instant::now());s.login_id=Some("test".into());s.pending.insert(22,(Pending::Account,Instant::now()));
+        s.notify("account/login/completed",&json!({"loginId":"test","success":true}));
+        assert!(s.login_started.is_none());assert!(!s.pending.contains_key(&22));
+        s.frame(json!({"id":22,"result":{"account":null}}));
+        assert!(s.auth_notice.contains("Checking account"));
+    }
     #[test] fn default_is_read_only(){let s=Space::default();assert_eq!(s.sandbox()["type"],"readOnly");}
     #[test] fn history_formats_messages(){let t=json!({"turns":[{"items":[{"type":"userMessage","content":[{"type":"text","text":"Hello"}]},{"type":"agentMessage","text":"World"}]}]});let h=history(&t);assert!(h.contains("Hello")&&h.contains("World"));}
 }
