@@ -46,8 +46,8 @@ jobs:
           compression-level: 0
           if-no-files-found: error
           path: |
-            CodeSpace-0.23.0-x86_64.AppImage
-            CodeSpace-0.23.0-x86_64.AppImage.sha256
+            CodeSpace-0.24.0-x86_64.AppImage
+            CodeSpace-0.24.0-x86_64.AppImage.sha256
 
   publish:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
@@ -66,5 +66,5 @@ jobs:
       - name: Publish preview
         run: |
           cd release
-          sha256sum -c CodeSpace-0.23.0-x86_64.AppImage.sha256
-          gh release create v0.23.0 --target "${{ github.sha }}" --title "CodeSpace 0.23.0 — Reliable long-prompt input" --prerelease --notes "Explicit clipboard paste, UTF-8 text import, prompt diagnostics and first-turn regression coverage. Linux x86_64; desktop testing required." CodeSpace-0.23.0-x86_64.AppImage CodeSpace-0.23.0-x86_64.AppImage.sha256
+          sha256sum -c CodeSpace-0.24.0-x86_64.AppImage.sha256
+          gh release create v0.24.0 --target "${{ github.sha }}" --title "CodeSpace 0.24.0 — Chat layout and plugin controls" --prerelease --notes "Separate chat bubbles, latest-message scrolling, zoom and plugin catalog controls. Linux x86_64; desktop testing required." CodeSpace-0.24.0-x86_64.AppImage CodeSpace-0.24.0-x86_64.AppImage.sha256

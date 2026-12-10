@@ -6,6 +6,7 @@ mod projects;
 mod appearance;
 mod updates;
 mod prompt_io;
+mod chat_ui;
 
 use iced::{widget::{button, checkbox, column, container, pick_list, row, scrollable, slider, text, text_input, text_editor, image, stack}, Color, Element, Length, Subscription, Task, Theme};
 use serde_json::{json, Value};
@@ -87,13 +88,14 @@ impl std::fmt::Display for Section {
     fn fmt(&self,f:&mut std::fmt::Formatter<'_>)->std::fmt::Result{f.write_str(match self{Self::Account=>"Account & login",Self::Usage=>"Usage",Self::Models=>"Models & reasoning",Self::General=>"General",Self::Appearance=>"Appearance",Self::Workspace=>"Workspace",Self::Performance=>"Performance",Self::Archive=>"Archive",Self::Data=>"Local data & privacy",Self::Plugins=>"Installed plugins",Self::Mcp=>"MCP servers",Self::Updates=>"Updates",Self::About=>"About & diagnostics"})}
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Pending { DeleteChat, Init, Account, Login, CancelLogin, Logout, Models, Limits, List, New, Resume, History, Turn, Stop, Command, Archived, ArchiveChat, RestoreChat, RenameChat, Plugins, Mcp }
+enum Pending { PluginChange, DeleteChat, Init, Account, Login, CancelLogin, Logout, Models, Limits, List, New, Resume, History, Turn, Stop, Command, Archived, ArchiveChat, RestoreChat, RenameChat, Plugins, Mcp }
 #[derive(Debug,Clone,PartialEq,Eq)]
 enum ContextTarget{Chat(String),Project(String)}
 #[derive(Debug,Clone,Copy,PartialEq,Eq)]
 enum ContextStage{Menu,Rename,Delete}
 struct ContextMenu{target:ContextTarget,stage:ContextStage,draft:String}
-struct Approval { id:Value, description:String, allow:bool }
+struct Approval { id:Value, description:String, allow:bool, permission:bool }
+#[derive(Debug,Clone)]enum PluginAction{Install(String),Uninstall(String),Toggle(String,bool)}
 struct Space {
     context:Option<ContextMenu>,mutation_target:Option<String>,
     account_verified:bool, discovering_accounts:bool, adding_account:bool,
@@ -105,9 +107,9 @@ struct Space {
     models:Vec<Model>, model:Option<Model>, effort:Option<String>,
     chats:Vec<Chat>, chat_cursor:Option<String>, chat_append:bool, thread:Option<String>, turn:Option<String>, busy:bool,
     approvals:VecDeque<Approval>, proposed:HashMap<String,String>,
-    prompt:String, prompt_editor:text_editor::Content, sent_prompt:Option<String>, prompt_epoch:u64,prompt_loading:bool,prompt_notice:String, transcript:String, output:String, diff:String, streamed:bool,
+    prompt:String, prompt_editor:text_editor::Content, sent_prompt:Option<String>, prompt_epoch:u64,prompt_loading:bool,prompt_notice:String, transcript:String, conversation:chat_ui::Conversation, follow_chat:bool, scroll_latest:bool, output:String, diff:String, streamed:bool,
     workspace_write:bool, tab:Tab, command:String, command_busy:bool, dirty:Option<Instant>,
-    email:String, workspace_name:String, quota_windows:Vec<(String,f32,String)>, archived:Vec<Chat>, archive_cursor:Option<String>, archive_append:bool, archive_loaded:bool, rename_draft:String, plugins:Vec<String>, mcp_servers:Vec<String>, integration_status:String,
+    email:String, workspace_name:String, quota_windows:Vec<(String,f32,String)>, archived:Vec<Chat>, archive_cursor:Option<String>, archive_append:bool, archive_loaded:bool, rename_draft:String, plugins:Vec<chat_ui::Plugin>, plugin_confirm:Option<PluginAction>, plugin_search:String, mcp_servers:Vec<String>, integration_status:String,
     accent_draft:String, base_draft:String,
     ui_theme:Theme, color_target:bool, picker_hsv:[f32;3], window_width:f32, compact_drawer:bool, transcript_limit:usize,
     section:Section, search:String, photo_path:String, photo_handle:Option<image::Handle>, photo_busy:bool, photo_dirty:bool, photo_changed:Option<Instant>, picker_busy:bool, update_busy:bool, update_status:String,
@@ -125,14 +127,15 @@ impl Default for Space {
         Self {context:None,mutation_target:None,account_verified:false,discovering_accounts:false,adding_account:false,auth_check_at:Instant::now(),login_started:None,device_code:None,auth_notice:String::new(),project_id:None,roots:vec![],project_name:String::new(),project_roots:vec![],project_edit:None,folder_name:String::new(),send_on_start:false,settings, project, cwd:None, session:None, next:1, pending:HashMap::new(), ready:false,
             status:"Start the local Codex engine.".into(), account:"Not connected".into(), auth_url:None, login_id:None, limits:"Unavailable".into(),
             models:vec![],model:None,effort:None,chats:vec![],chat_cursor:None,chat_append:false,thread:None,turn:None,busy:false,
-            approvals:VecDeque::new(),proposed:HashMap::new(),prompt:String::new(),prompt_editor:text_editor::Content::new(),sent_prompt:None,prompt_epoch:0,prompt_loading:false,prompt_notice:String::new(),transcript:String::new(),output:String::new(),diff:String::new(),streamed:false,
+            approvals:VecDeque::new(),proposed:HashMap::new(),prompt:String::new(),prompt_editor:text_editor::Content::new(),sent_prompt:None,prompt_epoch:0,prompt_loading:false,prompt_notice:String::new(),transcript:String::new(),conversation:chat_ui::Conversation::default(),follow_chat:true,scroll_latest:false,output:String::new(),diff:String::new(),streamed:false,
             workspace_write:false,tab:Tab::Chat,command:String::new(),command_busy:false,dirty:None,
-            email:String::new(),workspace_name:String::new(),quota_windows:vec![],archived:vec![],archive_cursor:None,archive_append:false,archive_loaded:false,rename_draft:String::new(),plugins:vec![],mcp_servers:vec![],integration_status:"Not loaded".into(),
+            email:String::new(),workspace_name:String::new(),quota_windows:vec![],archived:vec![],archive_cursor:None,archive_append:false,archive_loaded:false,rename_draft:String::new(),plugins:vec![],plugin_confirm:None,plugin_search:String::new(),mcp_servers:vec![],integration_status:"Not loaded".into(),
             accent_draft,base_draft,ui_theme,color_target:false,picker_hsv,window_width:1220.0,compact_drawer:false,transcript_limit:history_chunk,section:Section::Appearance,search:String::new(),photo_path:String::new(),photo_handle:None,photo_busy:false,photo_dirty:false,photo_changed:None,picker_busy:false,update_busy:false,update_status:"Checking is enabled by default.".into(),available_update:None,update_installed:false,update_installing:false,model_refresh_at:Instant::now(),model_pages:vec![],model_default:None,model_cursor:None,model_page_count:0 }
     }
 }
 #[derive(Debug, Clone)]
 enum Message {
+    ScrollChat(f32), LatestChat, CopyBubble(String), Zoom(i32), PluginSearch(String), PluginChoose(PluginAction), PluginConfirm, PluginCancel,
     Context(ContextTarget), CloseContext, ContextRename, ContextDraft(String), ContextSave, ContextArchive, ContextDelete, ContextConfirm,
     Binary(String), Project(String), Connect, Disconnect, Tick, Refresh, Login, DeviceLogin, CheckLogin, OpenLogin, CancelLogin, Logout,
     UseProject, Recent(String), NewChat, SelectChat(Chat), Model(Model), Effort(String), Write(bool),
@@ -228,22 +231,22 @@ impl Space {
         }
     }
     fn reset_chat(&mut self) {
-        self.prompt_epoch=self.prompt_epoch.wrapping_add(1);self.prompt_loading=false;self.prompt_notice.clear();self.send_on_start=false;self.thread=None;self.turn=None;self.transcript_limit=self.settings.history_chunk;self.rename_draft.clear();self.transcript.clear();self.output.clear();self.diff.clear();
+        self.prompt_epoch=self.prompt_epoch.wrapping_add(1);self.prompt_loading=false;self.prompt_notice.clear();self.send_on_start=false;self.thread=None;self.turn=None;self.transcript_limit=self.settings.history_chunk;self.rename_draft.clear();self.transcript.clear();self.conversation.clear();self.follow_chat=true;self.scroll_latest=true;self.output.clear();self.diff.clear();
         self.approvals.clear();self.proposed.clear();self.streamed=false;self.busy=false;
     }
-    fn clear_account_context(&mut self){self.context=None;self.mutation_target=None;self.reset_chat();self.chats.clear();self.chat_cursor=None;self.chat_append=false;self.archived.clear();self.archive_cursor=None;self.archive_loaded=false;self.archive_append=false;self.plugins.clear();self.mcp_servers.clear();self.integration_status="Not loaded".into();self.quota_windows.clear();self.limits="Unavailable".into();self.models.clear();self.model_pages.clear();self.model_default=None;self.model_cursor=None;self.model_page_count=0;self.model=None;self.effort=None;self.workspace_write=false;self.clear_prompt();self.command.clear();self.search.clear();self.cwd=None;self.roots.clear();self.project_id=None;self.project_name.clear();self.project_roots.clear();self.project_edit=None;self.folder_name.clear();self.project.clear();self.pending.retain(|_,(p,_)|!matches!(p,Pending::List|Pending::Archived|Pending::Plugins|Pending::Mcp|Pending::Models|Pending::Limits));}
+    fn clear_account_context(&mut self){self.context=None;self.mutation_target=None;self.reset_chat();self.chats.clear();self.chat_cursor=None;self.chat_append=false;self.archived.clear();self.archive_cursor=None;self.archive_loaded=false;self.archive_append=false;self.plugins.clear();self.plugin_confirm=None;self.plugin_search.clear();self.mcp_servers.clear();self.integration_status="Not loaded".into();self.quota_windows.clear();self.limits="Unavailable".into();self.models.clear();self.model_pages.clear();self.model_default=None;self.model_cursor=None;self.model_page_count=0;self.model=None;self.effort=None;self.workspace_write=false;self.clear_prompt();self.command.clear();self.search.clear();self.cwd=None;self.roots.clear();self.project_id=None;self.project_name.clear();self.project_roots.clear();self.project_edit=None;self.folder_name.clear();self.project.clear();self.pending.retain(|_,(p,_)|!matches!(p,Pending::List|Pending::Archived|Pending::Plugins|Pending::Mcp|Pending::Models|Pending::Limits));}
     fn disconnect(&mut self) {
         self.account_verified=false;self.clear_account_context();self.session=None;self.ready=false;self.pending.clear();self.finish_login();self.auth_notice.clear();
         self.busy=false;self.command_busy=false;self.turn=None;self.thread=None;self.approvals.clear();
-        self.adding_account=false;self.account="Disconnected".into();self.email.clear();self.workspace_name.clear();self.quota_windows.clear();self.archived.clear();self.archive_cursor=None;self.archive_loaded=false;self.plugins.clear();self.mcp_servers.clear();self.integration_status="Not loaded".into();self.limits="Unavailable".into();self.models.clear();self.model=None;self.effort=None;
+        self.adding_account=false;self.account="Disconnected".into();self.email.clear();self.workspace_name.clear();self.quota_windows.clear();self.archived.clear();self.archive_cursor=None;self.archive_loaded=false;self.plugins.clear();self.plugin_confirm=None;self.plugin_search.clear();self.mcp_servers.clear();self.integration_status="Not loaded".into();self.limits="Unavailable".into();self.models.clear();self.model=None;self.effort=None;
     }
     fn sandbox(&self)->Value {
         if self.workspace_write && projects::write_safe(&self.roots) {
             json!({"type":"workspaceWrite","writableRoots":self.roots,"networkAccess":false,"excludeTmpdirEnvVar":true,"excludeSlashTmp":true})
         } else {json!({"type":"readOnly"})}
     }
-    fn chat_mutation_pending(&self)->bool{self.pending.values().any(|(p,_)|matches!(p,Pending::ArchiveChat|Pending::RestoreChat|Pending::RenameChat|Pending::DeleteChat|Pending::Logout))}
-    fn switch_allowed(&self)->bool{!self.prompt_loading&&!self.discovering_accounts&&!self.busy&&!self.command_busy&&!self.update_installing&&!self.picker_busy&&self.login_started.is_none()&&!self.pending.values().any(|(p,_)|matches!(p,Pending::Login|Pending::CancelLogin|Pending::Logout|Pending::ArchiveChat|Pending::RestoreChat|Pending::RenameChat|Pending::DeleteChat))}
+    fn chat_mutation_pending(&self)->bool{self.pending.values().any(|(p,_)|matches!(p,Pending::ArchiveChat|Pending::RestoreChat|Pending::RenameChat|Pending::DeleteChat|Pending::Logout|Pending::PluginChange))}
+    fn switch_allowed(&self)->bool{!self.pending.values().any(|(p,_)|matches!(p,Pending::PluginChange|Pending::Plugins))&&!self.prompt_loading&&!self.discovering_accounts&&!self.busy&&!self.command_busy&&!self.update_installing&&!self.picker_busy&&self.login_started.is_none()&&!self.pending.values().any(|(p,_)|matches!(p,Pending::Login|Pending::CancelLogin|Pending::Logout|Pending::ArchiveChat|Pending::RestoreChat|Pending::RenameChat|Pending::DeleteChat))}
     fn can_install(&self)->bool{self.switch_allowed()&&!self.photo_busy&&!self.update_busy&&!self.update_installed&&self.prompt.trim().is_empty()&&self.auth_url.is_none()&&self.approvals.is_empty()}
     fn project_ready(&self)->bool { self.ready && self.account_verified && !self.prompt_loading && !self.update_installing && !self.busy && !self.command_busy && !self.chat_mutation_pending() }
     fn context_allowed(&self)->bool{self.project_switch_allowed()&&!self.chat_mutation_pending()}
@@ -284,6 +287,7 @@ impl Space {
         if let Some(effort)=&self.effort{if !effort.is_empty(){params["effort"]=json!(effort);}}
         if self.rpc(Pending::Turn,"turn/start",params){
             append(&mut self.transcript,&format!("\nYou\n{prompt}\n\nCodex\n"),MAX_TEXT);
+            self.conversation.put(format!("pending-{}",uuid::Uuid::new_v4()),true,prompt.clone());self.follow_chat=true;self.scroll_latest=true;
             self.clear_prompt();self.sent_prompt=Some(prompt);self.busy=true;self.streamed=false;self.status="Working…".into();self.diff.clear();self.output.clear();
         }
     }
@@ -353,7 +357,7 @@ impl Space {
             Message::ToggleSidebar=>{self.context=None;if self.compact(){self.compact_drawer=!self.compact_drawer;}else{self.settings.sidebar_visible=!self.settings.sidebar_visible;self.dirty=Some(Instant::now());}}
             Message::ColorTarget(v)=>{self.color_target=v;self.picker_hsv=appearance::hsv(if v{appearance::base(&self.settings.background)}else{appearance::accent(&self.settings.accent)});}
             Message::ColorChannel(i,v)=>{if i<3{self.picker_hsv[i]=v;let hex=appearance::hex_string(appearance::from_hsv(self.picker_hsv));if self.color_target{self.base_draft=hex;}else{self.accent_draft=hex;}}}
-            Message::MoreHistory=>self.transcript_limit=(self.transcript_limit+self.settings.history_chunk).min(MAX_TEXT),
+            Message::MoreHistory=>{self.follow_chat=false;self.transcript_limit=(self.transcript_limit+self.settings.history_chunk).min(2*1024*1024);}
             Message::RestoreProject(v)=>{self.settings.restore_project=v;self.save();}
             Message::ShowEmail(v)=>{self.settings.show_email=v;self.save();}
             Message::HistoryChunk(v)=>{if let Ok(n)=v.parse::<usize>(){self.settings.history_chunk=n.clamp(8000,64000);self.transcript_limit=self.settings.history_chunk;self.save();}}
@@ -375,9 +379,26 @@ impl Space {
             Message::RenameCurrent if self.project_ready()&&!self.pending.values().any(|(p,_)|*p==Pending::RenameChat)=>{
                 if let Some(id)=self.thread.clone(){let name=self.rename_draft.trim().chars().take(120).collect::<String>();if !name.is_empty(){self.chat_mutate(Pending::RenameChat,id,Some(name));}}
             }
-            Message::RefreshPlugins if self.ready&&self.account_verified&&!self.busy&&!self.pending.values().any(|(p,_)|*p==Pending::Plugins)=>{
-                self.integration_status="Loading installed plugins…".into();
-                self.rpc(Pending::Plugins,"plugin/installed",json!({"cwds":self.cwd.as_ref().map(|p|vec![p])}));
+            Message::PluginSearch(v)=>self.plugin_search=v.chars().take(120).collect(),
+            Message::PluginChoose(action) if self.project_ready()=>{self.plugin_confirm=Some(action);}
+            Message::PluginCancel=>self.plugin_confirm=None,
+            Message::PluginConfirm if self.project_ready()&&!self.pending.values().any(|(p,_)|*p==Pending::Plugins)=>{
+                if let Some(action)=self.plugin_confirm.take(){
+                    let id=match &action{PluginAction::Install(id)|PluginAction::Uninstall(id)|PluginAction::Toggle(id,_)=>id};
+                    if let Some(p)=self.plugins.iter().find(|p|&p.id==id).cloned(){
+                        let result=match action{
+                            PluginAction::Install(_) if !p.installed&&p.installable=>self.rpc(Pending::PluginChange,"plugin/install",p.install_params()),
+                            PluginAction::Uninstall(_) if p.installed=>self.rpc(Pending::PluginChange,"plugin/uninstall",json!({"pluginId":p.id})),
+                            PluginAction::Toggle(_,enabled) if p.installed&&p.id.bytes().all(|b|b.is_ascii_alphanumeric()||b"_-@".contains(&b))=>self.rpc(Pending::PluginChange,"config/value/write",json!({"keyPath":format!("plugins.\"{}\".enabled",p.id),"value":enabled,"mergeStrategy":"upsert"})),
+                            _=>false
+                        };
+                        if result{self.integration_status="Applying plugin change…".into();}else{self.integration_status="Action unavailable or not permitted.".into();}
+                    }
+                }
+            }
+            Message::RefreshPlugins if self.project_ready()&&!self.pending.values().any(|(p,_)|*p==Pending::Plugins)=>{
+                self.integration_status="Loading plugin catalog…".into();self.plugin_confirm=None;
+                self.rpc(Pending::Plugins,"plugin/list",json!({"forceRefetch":true}));
             }
             Message::RefreshMcp if self.ready&&self.account_verified&&!self.busy&&!self.pending.values().any(|(p,_)|*p==Pending::Mcp)=>{
                 self.integration_status="Loading MCP servers…".into();
@@ -424,7 +445,7 @@ impl Space {
             Message::ButtonRadius(v)=>{self.settings.button_radius=v;self.dirty=Some(Instant::now());}
             Message::InputRadius(v)=>{self.settings.input_radius=v;self.dirty=Some(Instant::now());}
             Message::SidebarWidth(v)=>{self.settings.sidebar_width=v;self.dirty=Some(Instant::now());}
-            Message::UiScale(v)=>{self.settings.ui_scale=v;self.dirty=Some(Instant::now());}
+            Message::UiScale(v)=>{self.settings.ui_scale=v.clamp(0.5,2.0);self.dirty=Some(Instant::now());}
             Message::ChatSize(v)=>{self.settings.chat_size=v;self.dirty=Some(Instant::now());}
             Message::Spacing(v)=>{self.settings.spacing=v;self.dirty=Some(Instant::now());}
             Message::Borders(v)=>{self.settings.borders=v;self.save();}
@@ -450,7 +471,11 @@ impl Space {
             Message::RemovePhoto if !self.photo_busy=>{match appearance::remove(){Ok(())=>{self.settings.photo=false;self.photo_handle=None;self.save();},Err(e)=>self.status=e}}
             Message::AutoConnect(v)=>{self.settings.auto_connect=v;self.save();}
             Message::ResetAppearance if !self.photo_busy=>{if let Err(e)=appearance::remove(){self.status=e;return Task::none();}self.settings.background="White".into();self.settings.accent="Red".into();self.settings.opacity=0.96;self.settings.radius=14.0;self.settings.button_radius=12.0;self.settings.input_radius=12.0;self.settings.sidebar_width=248.0;self.settings.ui_scale=1.0;self.settings.chat_size=15.0;self.settings.spacing=12.0;self.settings.borders=true;self.settings.sidebar_visible=true;self.settings.photo_fit="Cover".into();self.settings.font_family="System".into();self.settings.show_status=false;self.settings.panel_color="Auto".into();self.settings.button_padding=9.0;self.settings.border_width=1.0;self.settings.photo_saturation=1.0;self.settings.show_copy=true;self.settings.show_model_picker=true;self.settings.show_console=true;self.accent_draft="#CC2335".into();self.base_draft="#F8F9FB".into();self.settings.blur=0.0;self.settings.dim=0.0;self.settings.low_power=false;self.settings.photo=false;self.photo_handle=None;self.sync_color();self.save();}
-            Message::CopyChat=>return iced::clipboard::write(self.transcript.clone()),
+            Message::CopyChat=>return iced::clipboard::write(self.conversation.copy()),
+            Message::CopyBubble(s)=>return iced::clipboard::write(s),
+            Message::ScrollChat(y)=>{if !self.scroll_latest{self.follow_chat=y>=0.97;}},
+            Message::LatestChat=>{self.follow_chat=true;self.scroll_latest=true;},
+            Message::Zoom(step)=>{let current=(self.settings.ui_scale*100.0).round() as i32;self.settings.ui_scale=(if step==0{100}else{(current+step).clamp(50,200)}) as f32/100.0;self.dirty=Some(Instant::now());},
             Message::OpenFolder=>{if let Some(p)=&self.cwd{open_external(p,&mut self.status);}}
             Message::AutoCheckUpdates(v)=>{self.settings.auto_check_updates=v;if !v{self.settings.auto_install_updates=false;}self.save();if v{return Task::done(Message::CheckUpdates);}}
             Message::AutoInstallUpdates(v)=>{self.settings.auto_install_updates=v;self.save();if v&&self.available_update.is_some(){return Task::done(Message::InstallUpdate);}}
@@ -592,11 +617,11 @@ impl Space {
                 if let Some(a)=self.approvals.front() {
                     if a.id==id {
                         let allowed=accept && self.account_verified && a.allow && self.workspace_write;
-                        if self.send_raw(codex::decision(id,allowed)) {self.approvals.pop_front();}
+                        let reply=if a.permission{json!({"id":id,"result":{"permissions":{},"scope":"turn"}})}else{codex::decision(id,allowed)};if self.send_raw(reply) {self.approvals.pop_front();}
                     }
                 }
             }
-            Message::Tab(v)=>{self.context=None;self.tab=v;self.compact_drawer=false;},
+            Message::Tab(v)=>{self.context=None;self.tab=v;if v==Tab::Chat{self.follow_chat=true;self.scroll_latest=true;}self.compact_drawer=false;},
             Message::Command(v)=>self.command=v,
             Message::RunCommand if self.project_ready() && !self.roots.is_empty() && !self.command.trim().is_empty()=>{
                 // No implicit shell, no elevation, no network, no writable roots.
@@ -641,6 +666,7 @@ impl Space {
             }
             _=>{}
         }
+        if self.tab==Tab::Chat&&(self.scroll_latest||(self.follow_chat&&self.conversation.dirty)){self.scroll_latest=false;self.conversation.dirty=false;return iced::widget::scrollable::snap_to(iced::widget::scrollable::Id::new("chat-history"),iced::widget::scrollable::RelativeOffset::END);}
         Task::none()
     }
     fn frame(&mut self,v:Value) {
@@ -656,10 +682,10 @@ impl Space {
                 Pending::Init=>self.disconnect(),
                 Pending::Login|Pending::CancelLogin=>{self.finish_login();self.auth_notice="Sign-in request failed. Try again or use the official device-code option if enabled for your account.".into();},
                 Pending::Account=>{self.auth_notice="Account verification failed. Use Check login to retry.".into();},
-                Pending::New|Pending::Resume|Pending::History|Pending::Turn=>{self.busy=false;self.turn=None;self.send_on_start=false;if pending==Pending::Turn{self.restore_failed_prompt();}if matches!(pending,Pending::New|Pending::Turn){self.prompt_notice=format!("Codex rejected the request: {}",field(e,"message"));}},
+                Pending::New|Pending::Resume|Pending::History|Pending::Turn=>{self.busy=false;self.turn=None;self.send_on_start=false;if pending==Pending::Turn{self.conversation.reject_pending();self.restore_failed_prompt();}if matches!(pending,Pending::New|Pending::Turn){self.prompt_notice=format!("Codex rejected the request: {}",field(e,"message"));}},
                 Pending::Command=>self.command_busy=false,
                 Pending::Limits=>{self.limits="Not available for this account or engine.".into();self.quota_windows.clear();},
-                Pending::Plugins|Pending::Mcp=>self.integration_status=format!("Unavailable: {}",field(e,"message")),
+                Pending::Plugins|Pending::PluginChange|Pending::Mcp=>self.integration_status=format!("Unavailable: {}",field(e,"message")),
                 _=>{}
             }
             if matches!(pending,Pending::DeleteChat|Pending::ArchiveChat|Pending::RestoreChat|Pending::RenameChat){self.mutation_target=None;}
@@ -721,7 +747,7 @@ impl Space {
                 }else{self.finish_login();self.auth_notice="No trusted sign-in URL returned. Retry or reconnect.".into();self.status=self.auth_notice.clone();}
             }
             Pending::CancelLogin=>{self.adding_account=false;self.finish_login();self.auth_notice="Sign-in cancelled.".into();self.refresh();}
-            Pending::Logout=>{self.account_verified=false;self.adding_account=false;self.clear_account_context();self.settings.clear_active_preferences();self.settings.identities[self.settings.active_profile]=None;self.save();self.email.clear();self.workspace_name.clear();self.quota_windows.clear();self.archived.clear();self.archive_cursor=None;self.archive_loaded=false;self.plugins.clear();self.mcp_servers.clear();self.reset_chat();self.chats.clear();self.pending.retain(|_,(p,_)| !matches!(p,Pending::List|Pending::Archived|Pending::Plugins|Pending::Mcp|Pending::Account|Pending::Limits|Pending::Models));self.auth_url=None;self.login_id=None;self.models.clear();self.model=None;self.effort=None;self.refresh();}
+            Pending::Logout=>{self.account_verified=false;self.adding_account=false;self.clear_account_context();self.settings.clear_active_preferences();self.settings.identities[self.settings.active_profile]=None;self.save();self.email.clear();self.workspace_name.clear();self.quota_windows.clear();self.archived.clear();self.archive_cursor=None;self.archive_loaded=false;self.plugins.clear();self.plugin_confirm=None;self.plugin_search.clear();self.mcp_servers.clear();self.reset_chat();self.chats.clear();self.pending.retain(|_,(p,_)| !matches!(p,Pending::List|Pending::Archived|Pending::Plugins|Pending::Mcp|Pending::Account|Pending::Limits|Pending::Models));self.auth_url=None;self.login_id=None;self.models.clear();self.model=None;self.effort=None;self.refresh();}
             Pending::Models=>{
                 if let Some(items)=r["data"].as_array(){for m in items{
                     let Some(id)=m["model"].as_str().or_else(||m["id"].as_str())else{continue;};
@@ -773,9 +799,11 @@ impl Space {
                 self.status=match pending{Pending::ArchiveChat=>"Chat archived.",Pending::RestoreChat=>"Chat restored.",Pending::DeleteChat=>"Chat deleted by Codex.",_=>"Chat renamed."}.into();
             }
             Pending::Plugins=>{
-                self.plugins.clear();
-                if let Some(markets)=r["marketplaces"].as_array(){for market in markets{if let Some(items)=market["plugins"].as_array(){for plugin in items{if plugin["installed"].as_bool()==Some(true){self.plugins.push(format!("{}  ·  {}  ·  {}",field(plugin,"name"),plugin["localVersion"].as_str().or_else(||plugin["version"].as_str()).unwrap_or("version unavailable"),if plugin["enabled"].as_bool()==Some(true){"Enabled"}else{"Disabled"}));}}}}}
-                self.plugins.sort();self.plugins.dedup();self.integration_status=format!("{} installed plugins",self.plugins.len());
+                if self.account_verified{self.plugins=chat_ui::Plugin::parse(r);self.integration_status=format!("{} plugins · {} installed",self.plugins.len(),self.plugins.iter().filter(|p|p.installed).count());}
+            }
+            Pending::PluginChange=>{
+                self.integration_status=if r["appsNeedingAuth"].as_array().is_some_and(|a|!a.is_empty()){"Installed; additional authorization is required in the official app.".into()}else{"Plugin change returned. Refreshing catalog; a new conversation may be required.".into()};
+                if self.account_verified{self.rpc(Pending::Plugins,"plugin/list",json!({}));}
             }
             Pending::Mcp=>{
                 self.mcp_servers.clear();
@@ -784,7 +812,7 @@ impl Space {
             }
             Pending::New|Pending::Resume=>{
                 self.thread=r["thread"]["id"].as_str().map(str::to_owned);self.busy=false;
-                self.transcript=history(&r["thread"]);
+                self.transcript=history(&r["thread"]);self.conversation.clear();self.conversation.turns(&r["thread"]["turns"],false);self.follow_chat=true;self.scroll_latest=true;
                 self.status=if self.thread.is_some() {"Chat ready.".into()} else {"No thread ID returned.".into()};
                 if pending==Pending::Resume && self.transcript.is_empty() {
                     if let Some(id)=self.thread.clone(){self.busy=self.rpc(Pending::History,"thread/turns/list",json!({"threadId":id,"limit":50,"sortDirection":"desc","itemsView":"full"}));}
@@ -793,7 +821,7 @@ impl Space {
                 self.list();
             }
             Pending::History=>{
-                self.busy=false;
+                self.busy=false;self.conversation.turns(&r["data"],true);self.follow_chat=true;self.scroll_latest=true;
                 if let Some(turns)=r["data"].as_array(){ for turn in turns.iter().rev(){if let Some(items)=turn["items"].as_array(){for item in items {append(&mut self.transcript,&item_text(item),MAX_TEXT);}}}}
             }
             Pending::Turn=>{self.sent_prompt=None;if self.busy {self.turn=r["turn"]["id"].as_str().map(str::to_owned);}}
@@ -834,8 +862,15 @@ impl Space {
                     && p["networkApprovalContext"].is_null() && p["grantRoot"].is_null()
                     && p["proposedExecpolicyAmendment"].is_null() && p["proposedNetworkPolicyAmendments"].is_null()
                     && method.contains("fileChange");
-                if !allow || self.approvals.len()>=8 {self.send_raw(codex::decision(id,false));return;}
-                self.approvals.push_back(Approval{id,description:format!("{}\n{}\n{}",method,field(p,"reason"),preview),allow});
+                if !same||!self.account_verified||self.approvals.len()>=8 {self.send_raw(codex::decision(id,false));return;}
+                if !allow{let description=format!("{}\n{}\n{}\n\nThis request cannot be granted within the selected workspace. Decline to continue.",method,field(p,"reason"),preview.chars().take(12000).collect::<String>());self.approvals.push_back(Approval{id,description,allow:false,permission:false});return;}
+                self.approvals.push_back(Approval{id,description:format!("{}\n{}\n{}",method,field(p,"reason"),preview),allow,permission:false});
+            }
+            "item/permissions/requestApproval"=>{
+                let same=self.account_verified&&self.thread.is_some()&&p["threadId"].as_str()==self.thread.as_deref()&&self.turn.is_some()&&p["turnId"].as_str()==self.turn.as_deref();
+                let requested=p["permissions"].to_string();
+                if !same||self.approvals.len()>=8{self.send_raw(json!({"id":id,"result":{"permissions":{},"scope":"turn"}}));return;}
+                self.approvals.push_back(Approval{id,description:format!("Additional permissions requested\n{}\n{}\n\nExtra access is restricted. Choose a scoped project and enable workspace changes instead.",field(p,"reason"),requested.chars().take(12000).collect::<String>()),allow:false,permission:true});
             }
             _=>{self.send_raw(codex::deny_unknown(id));}
         }
@@ -863,7 +898,7 @@ impl Space {
         if self.thread.is_none() || p["threadId"].as_str()!=self.thread.as_deref(){return;}
         match method {
             "turn/started"=>{self.turn=p["turn"]["id"].as_str().map(str::to_owned);self.busy=true;}
-            "item/agentMessage/delta"=>{append(&mut self.transcript,field(p,"delta"),MAX_TEXT);self.streamed=true;}
+            "item/agentMessage/delta"=>{append(&mut self.transcript,field(p,"delta"),MAX_TEXT);self.conversation.delta(field(p,"itemId"),field(p,"delta"));self.streamed=true;}
             "item/commandExecution/outputDelta"=>append(&mut self.output,field(p,"delta"),MAX_LOG),
             "turn/diff/updated"=>{self.diff.clear();append(&mut self.diff,field(p,"diff"),MAX_LOG);}
             "item/started"=>{
@@ -878,7 +913,7 @@ impl Space {
                 }
             }
             "item/completed"=>{
-                let item=&p["item"];
+                let item=&p["item"];self.conversation.item(item);
                 match field(item,"type") {
                     "agentMessage" if !self.streamed=>append(&mut self.transcript,field(item,"text"),MAX_TEXT),
                     "agentMessage"=>append(&mut self.transcript,"\n",MAX_TEXT),
@@ -1118,10 +1153,26 @@ impl Space {
             }
             Section::Data=>column![text("Local data & privacy").size(26),text("CodeSpace preferences and imported wallpaper stay in the local configuration directory. Codex manages its own account credentials and conversation history.").size(14),checkbox("Remember recent projects",self.settings.remember_projects).on_toggle(Message::RememberProjects),text(format!("{} recent projects",self.settings.recent.len())).size(14),row![self.btn("Open local settings folder").on_press(Message::OpenConfig),self.btn("Clear recent projects").style(self.button_style(1)).on_press(Message::ClearRecent)].spacing(8).wrap(),self.btn("Copy current buffered chat").style(self.button_style(1)).on_press(Message::CopyChat),text("Clearing recent projects does not delete project files or Codex chats. Server-side privacy and account controls remain in the official service.").size(13)].spacing(14).into(),
             Section::Plugins=>{
-                let mut refresh=self.btn("Load installed plugins");if self.ready&&!self.busy{refresh=refresh.on_press(Message::RefreshPlugins);}
-                let mut body=column![text("Installed plugins").size(26),refresh,text(&self.integration_status).size(13)].spacing(12);
-                for item in &self.plugins{body=body.push(self.panel(text(item).size(14),Length::Fill));}
-                body.push(text("Inventory only. No automatic installation or permission changes.").size(12)).into()
+                let allowed=self.project_ready()&&!self.pending.values().any(|(p,_)|*p==Pending::Plugins);
+                let mut refresh=self.btn("Refresh catalog");if allowed{refresh=refresh.on_press(Message::RefreshPlugins);}
+                let mut body=column![text("Plugins").size(26),refresh,self.input("Search plugins",&self.plugin_search).on_input(Message::PluginSearch),text(&self.integration_status).size(13)].spacing(10);
+                if let Some(a)=&self.plugin_confirm{
+                    let (verb,id)=match a{PluginAction::Install(id)=>("Install",id),PluginAction::Uninstall(id)=>("Uninstall",id),PluginAction::Toggle(id,true)=>("Enable",id),PluginAction::Toggle(id,false)=>("Disable",id)};
+                    let mut confirm=self.btn("Confirm");if allowed{confirm=confirm.on_press(Message::PluginConfirm);}
+                    body=body.push(self.panel(column![text(format!("{verb} {id}?")).size(16),text("Plugins can have additional capabilities and may require separate authorization. Only install plugins you trust.").size(12),row![confirm,self.btn("Cancel").style(self.button_style(1)).on_press(Message::PluginCancel)].spacing(6)].spacing(6),Length::Fill));
+                }
+                let search=self.plugin_search.to_lowercase();
+                for p in &self.plugins{
+                    if !search.is_empty()&&!format!("{} {} {}",p.name,p.market,p.description).to_lowercase().contains(&search){continue;}
+                    let mut controls=row![].spacing(6);
+                    if p.installed{
+                        let mut toggle=self.btn(if p.enabled{"Disable"}else{"Enable"}).style(self.button_style(1));let mut remove=self.btn("Uninstall").style(self.button_style(2));
+                        if allowed{toggle=toggle.on_press(Message::PluginChoose(PluginAction::Toggle(p.id.clone(),!p.enabled)));remove=remove.on_press(Message::PluginChoose(PluginAction::Uninstall(p.id.clone())));}
+                        controls=controls.push(toggle).push(remove);
+                    }else{let mut install=self.btn(if p.installable{"Install"}else{"Official app required"});if allowed&&p.installable{install=install.on_press(Message::PluginChoose(PluginAction::Install(p.id.clone())));}controls=controls.push(install);}
+                    body=body.push(self.panel(column![text(&p.name).size(17),text(format!("{} · {}",p.market,if p.installed{if p.enabled{"Enabled"}else{"Disabled"}}else{"Not installed"})).size(12),text(&p.description).size(13),controls.wrap()].spacing(6),Length::Fill));
+                }
+                body.push(text("Catalog availability and installation requirements are enforced by Codex. External authorization and custom marketplace installation are not automated.").size(12)).into()
             }
             Section::Mcp=>{
                 let mut refresh=self.btn("Load MCP servers");if self.ready&&!self.busy{refresh=refresh.on_press(Message::RefreshMcp);}
@@ -1140,7 +1191,7 @@ impl Space {
                         self.btn("Black").style(self.button_style(if self.settings.background=="Black"{0}else{1})).on_press(Message::Background("Black".into()))].spacing(8).wrap(),
                     self.color_picker(),
                     text("Layout").size(17),row![self.btn("Compact").on_press(Message::Preset("Compact".into())),self.btn("Balanced").on_press(Message::Preset("Balanced".into())),self.btn("Spacious").on_press(Message::Preset("Spacious".into()))].spacing(8).wrap(),text("Panel color").size(13),self.pick(["Auto","White","Mist","Ivory","Gray","Graphite","Black"].map(str::to_owned).to_vec(),Some(self.settings.panel_color.clone()),Message::PanelColor).width(Length::Fill),text(format!("Control padding · {:.0} px",self.settings.button_padding)),slider(6.0..=16.0,self.settings.button_padding,Message::ButtonPadding).step(1.0_f32),text(format!("Border thickness · {:.1} px",self.settings.border_width)),slider(0.0..=3.0,self.settings.border_width,Message::BorderWidth).step(0.5_f32),
-                    text(format!("Interface scale · {:.0}%",self.settings.ui_scale*100.0)),slider(0.85..=1.25,self.settings.ui_scale,Message::UiScale).step(0.05_f32),
+                    text(format!("Interface scale · {:.0}%",self.settings.ui_scale*100.0)),slider(0.5..=2.0,self.settings.ui_scale,Message::UiScale).step(0.05_f32),
                     text(format!("Chat text · {:.0} px",self.settings.chat_size)),slider(12.0..=22.0,self.settings.chat_size,Message::ChatSize).step(1.0_f32),
                     self.pick(["System","Monospace"].map(str::to_owned).to_vec(),Some(self.settings.font_family.clone()),Message::FontFamily).width(Length::Fill),
                     text(format!("Sidebar width · {:.0} px",self.settings.sidebar_width)),slider(210.0..=340.0,self.settings.sidebar_width,Message::SidebarWidth).step(5.0_f32),
@@ -1222,26 +1273,40 @@ impl Space {
         let mut tabs=row![self.btn("☰").style(self.button_style(2)).on_press(Message::ToggleSidebar)].spacing(6);
         if self.tab==Tab::Settings {tabs=tabs.push(self.btn("Back to chat").style(self.button_style(1)).on_press(Message::Tab(Tab::Chat)));}
         else {tabs=tabs.push(self.nav("Chat",Tab::Chat)).push(self.nav("Projects",Tab::Projects));if !self.roots.is_empty(){tabs=tabs.push(self.nav("Changes",Tab::Changes));}if self.settings.show_console&&!self.roots.is_empty(){tabs=tabs.push(self.nav("Console",Tab::Terminal));}}
+        tabs=tabs.push(self.btn("−").style(self.button_style(2)).on_press(Message::Zoom(-10))).push(self.btn(text(format!("{:.0}%",self.settings.ui_scale*100.0))).style(self.button_style(2)).on_press(Message::Zoom(0))).push(self.btn("+").style(self.button_style(2)).on_press(Message::Zoom(10)));
         let mut center=column![tabs.wrap()].spacing(self.settings.spacing).width(Length::Fill).height(Length::Fill);
         let quiet=matches!(self.status.as_str(),"Engine connected."|"Chat ready."|"Turn: completed"|"Project selected. Start or resume a chat."|"Start the local Codex engine.");
         if self.settings.show_status||!quiet {center=center.push(text(&self.status).size(12));}
         if let Some(a)=self.approvals.front(){
-            let mut yes=self.btn("Approve once");if a.allow{yes=yes.on_press(Message::Approve(a.id.clone(),true));}
-            center=center.push(self.panel(column![text("Review requested file change").size(17),scrollable(text(&a.description).size(12)).height(Length::Fixed(150.0)),row![yes,self.btn("Decline").style(self.button_style(1)).on_press(Message::Approve(a.id.clone(),false))].spacing(8)].spacing(8),Length::Fill));
+            let mut yes=self.btn("Approve once");if a.allow&&self.account_verified&&self.workspace_write&&projects::write_safe(&self.roots){yes=yes.on_press(Message::Approve(a.id.clone(),true));}
+            center=center.push(self.panel(column![text("Review Codex request").size(17),scrollable(text(&a.description).size(12)).height(Length::Fixed(150.0)),row![yes,self.btn("Decline").style(self.button_style(1)).on_press(Message::Approve(a.id.clone(),false))].spacing(8)].spacing(8),Length::Fill));
         }
         match self.tab{
             Tab::Chat=>{
-                if self.transcript.is_empty(){
+                if self.conversation.items.is_empty(){
                     let mut start=column![text(if !self.ready{"Connect to Codex"}else if !self.account_verified{"Connect your account"}else if self.roots.is_empty(){"How can Codex help?"}else{"What shall we build?"}).size(29)].spacing(13);
                     if !self.ready{start=start.push(self.btn("Connect to Codex").on_press(Message::Connect));}else if !self.account_verified{start=start.push(self.auth_controls()).push(self.btn("Account settings").style(self.button_style(2)).on_press(Message::Section(Section::Account)));}else if self.roots.is_empty(){start=start.push(text("Ask anything, without opening a project.").size(14));}else{start=start.push(text("Type a message to start working in your project.").size(14));}
                     center=center.push(self.panel(container(start).center_x(Length::Fill).center_y(Length::Fill),Length::Fill).height(Length::Fill));
                 }else{
-                    let mut cut=self.transcript.len().saturating_sub(self.transcript_limit);
-                    while !self.transcript.is_char_boundary(cut){cut+=1;}
-                    let mut tools=row![].spacing(8);
-                    if cut>0{tools=tools.push(self.btn("Show earlier").style(self.button_style(1)).on_press(Message::MoreHistory));}
-                    if self.settings.show_copy{tools=tools.push(iced::widget::Space::with_width(Length::Fill)).push(self.btn("Copy").style(self.button_style(1)).on_press(Message::CopyChat));}
-                    center=center.push(self.panel(column![tools,scrollable(text(&self.transcript[cut..]).size(self.settings.chat_size).font(if self.settings.font_family=="Monospace"{iced::Font::MONOSPACE}else{iced::Font::DEFAULT})).height(Length::Fill)].spacing(8),Length::Fill).height(Length::Fill));
+                    let mut tools=row![].spacing(6);
+                    let count=self.conversation.items.len();
+                    let mut bytes=0usize;let mut start=count;
+                    for (i,item) in self.conversation.items.iter().enumerate().rev(){bytes+=item.text.len();start=i;if bytes>=self.transcript_limit{break;}}
+                    if start>0{tools=tools.push(self.btn("Show earlier").style(self.button_style(1)).on_press(Message::MoreHistory));}
+                    tools=tools.push(iced::widget::Space::with_width(Length::Fill)).push(self.btn("Latest ↓").style(self.button_style(1)).on_press(Message::LatestChat));
+                    if self.settings.show_copy{tools=tools.push(self.btn("Copy").style(self.button_style(1)).on_press(Message::CopyChat));}
+                    let mut messages=column![].spacing(14).width(Length::Fill);
+                    let dark=appearance::dark(&self.settings.background);let accent=appearance::accent(&self.settings.accent);
+                    for item in &self.conversation.items[start..]{
+                        let user=item.user;
+                        let surface=if user{if dark{Color::from_rgb(0.19+accent.r*0.12,0.12+accent.g*0.12,0.12+accent.b*0.12)}else{Color::from_rgb(0.94+accent.r*0.03,0.89+accent.g*0.03,0.89+accent.b*0.03)}}else if dark{Color::from_rgb8(35,36,40)}else{Color::from_rgb8(244,245,247)};
+                        let radius=self.settings.radius;
+                        let copy=self.btn("Copy").style(self.button_style(2)).padding(4).on_press(Message::CopyBubble(item.text.clone()));
+                        let bubble=container(column![row![text(if user{"You"}else{"Codex"}).size(12),iced::widget::Space::with_width(Length::Fill),copy].spacing(4),text(&item.text).size(self.settings.chat_size).font(if self.settings.font_family=="Monospace"{iced::Font::MONOSPACE}else{iced::Font::DEFAULT})].spacing(6)).padding(12).width(Length::FillPortion(8)).style(move |_|container::Style{background:Some(surface.into()),border:iced::Border{radius:radius.into(),..Default::default()},text_color:Some(if dark{Color::WHITE}else{Color::from_rgb8(29,33,41)}),..Default::default()});
+                        let spacer=iced::widget::Space::with_width(Length::FillPortion(2));
+                        messages=messages.push(if user{row![spacer,bubble]}else{row![bubble,spacer]});
+                    }
+                    center=center.push(self.panel(column![tools,scrollable(messages).id(iced::widget::scrollable::Id::new("chat-history")).on_scroll(|v|Message::ScrollChat(v.relative_offset().y)).height(Length::Fill)].spacing(8),Length::Fill).height(Length::Fill));
                 }
                 let efforts=self.model.as_ref().map(|m|m.efforts.clone()).unwrap_or_default();
                 let model=self.pick(self.models.clone(),self.model.clone(),Message::Model).placeholder("Default model").width(Length::Fill);
