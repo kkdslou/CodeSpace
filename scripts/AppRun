@@ -1,0 +1,25 @@
+#!/bin/sh
+# Run the UI as a child so its dedicated restart exit code can be handled
+# after the old GUI has closed. Preserve the original host environment.
+HERE="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)" || exit 1
+ORIGINAL_PATH="$PATH"
+ORIGINAL_LD_LIBRARY_PATH="$LD_LIBRARY_PATH"
+ORIGINAL_LD_SET="${LD_LIBRARY_PATH+x}"
+IMAGE="$APPIMAGE"
+export PATH="$HERE/usr/lib/codespace/codex/bin:$HERE/usr/bin:$PATH"
+export LD_LIBRARY_PATH="$HERE/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+export CODESPACE_RESTART_SUPPORTED=1
+"$HERE/usr/bin/codespace" "$@"
+status=$?
+if [ "$status" -ne 75 ]; then exit "$status"; fi
+case "$IMAGE" in /*) ;; *) exit 1 ;; esac
+[ -f "$IMAGE" ] && [ -x "$IMAGE" ] || exit 1
+export PATH="$ORIGINAL_PATH"
+if [ "$ORIGINAL_LD_SET" = x ]; then
+    export LD_LIBRARY_PATH="$ORIGINAL_LD_LIBRARY_PATH"
+else
+    unset LD_LIBRARY_PATH
+fi
+unset APPDIR APPIMAGE ARGV0 OWD CODESPACE_RESTART_SUPPORTED
+# Keep APPIMAGE_EXTRACT_AND_RUN if the caller used the no-FUSE fallback.
+exec "$IMAGE"

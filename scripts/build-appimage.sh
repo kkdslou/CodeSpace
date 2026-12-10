@@ -2,7 +2,7 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
-OUT="$ROOT/CodeSpace-0.13.0-x86_64.AppImage"
+OUT="$ROOT/CodeSpace-0.14.0-x86_64.AppImage"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 APPDIR="$WORK/CodeSpace.AppDir"
@@ -29,13 +29,7 @@ curl -fsSL --retry 3 https://raw.githubusercontent.com/openai/codex/rust-v0.175.
 cp LICENSE "$APPDIR/usr/share/licenses/codespace/LICENSE"
 # Set engine path only for this process, not the user's system.
 rm -f "$APPDIR/AppRun"
-cat > "$APPDIR/AppRun" <<'SH'
-#!/bin/sh
-HERE="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
-export PATH="$HERE/usr/lib/codespace/codex/bin:$HERE/usr/bin:$PATH"
-export LD_LIBRARY_PATH="$HERE/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-exec "$HERE/usr/bin/codespace" "$@"
-SH
+cp "$ROOT/scripts/AppRun" "$APPDIR/AppRun"
 chmod +x "$APPDIR/AppRun"
 ARCH=x86_64 "$WORK/ai/squashfs-root/AppRun" "$APPDIR" "$OUT"
 chmod +x "$OUT"
@@ -45,6 +39,8 @@ mkdir "$WORK/check"
 EXTRACTED="$WORK/check/squashfs-root"
 test -x "$EXTRACTED/AppRun"
 test -x "$EXTRACTED/usr/bin/codespace"
+"$EXTRACTED/AppRun" --version | grep -Fx "CodeSpace 0.14.0"
+bash "$ROOT/scripts/check-restart.sh" "$EXTRACTED/AppRun"
 test -f "$EXTRACTED/codespace.desktop"
 test -f "$EXTRACTED/usr/share/licenses/codex/LICENSE"
 "$EXTRACTED/usr/lib/codespace/codex/bin/codex" --version | grep -F '0.175.0'

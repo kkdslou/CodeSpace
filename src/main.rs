@@ -45,8 +45,12 @@ fn item_text(item: &Value) -> String {
 }
 fn open_external(path:&str,status:&mut String){match Command::new("xdg-open").arg(path).spawn(){Ok(mut child)=>{std::thread::spawn(move||{let _=child.wait();});},Err(e)=>*status=format!("Cannot open: {e}")}}
 impl Drop for Space {fn drop(&mut self){if self.dirty.is_some(){let _=self.settings.save();}}}
+static RESTART:std::sync::atomic::AtomicBool=std::sync::atomic::AtomicBool::new(false);
 fn main() -> iced::Result {
-    iced::application("CodeSpace", Space::update, Space::view)
+    if std::env::args_os().nth(1).as_deref()==Some(std::ffi::OsStr::new("--version")){
+        println!("CodeSpace {}",env!("CARGO_PKG_VERSION"));return Ok(());
+    }
+    let result=iced::application("CodeSpace", Space::update, Space::view)
         .theme(|s: &Space| s.ui_theme.clone())
         .subscription(Space::subscription)
         .scale_factor(|s:&Space|f64::from(s.settings.ui_scale))
@@ -55,7 +59,9 @@ fn main() -> iced::Result {
             background_color: appearance::base(&s.settings.background),
             text_color: if appearance::dark(&s.settings.background) {Color::WHITE}else{Color::from_rgb8(29,33,41)},
         })
-        .run_with(|| (Space::default(), Task::done(Message::Startup)))
+        .run_with(|| (Space::default(), Task::done(Message::Startup)));
+    if result.is_ok()&&RESTART.load(std::sync::atomic::Ordering::Acquire){std::process::exit(75);}
+    result
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -122,7 +128,7 @@ enum Message {
     PanelColor(String), ButtonPadding(f32), BorderWidth(f32), PhotoSaturation(f32), RememberProjects(bool), ShowCopy(bool), ShowModelPicker(bool), ShowConsole(bool), Preset(String),
     SelectProfile(usize), SwitchMode(bool), OpenChatGPT,
     Resize(f32), ToggleSidebar, ColorTarget(bool), ColorChannel(usize,f32), MoreHistory,
-    Startup, Section(Section), Search(String), Background(String), PhotoPath(String), Pick(bool), Picked(bool,Result<Option<String>,String>), ImportPhoto, Imported(Result<(),String>), PhotoRendered(Result<image::Handle,String>), Blur(f32), Dim(f32), RemovePhoto, AutoConnect(bool), ResetAppearance, CopyChat, OpenFolder, CheckUpdates, UpdateResult(Result<Option<updates::Release>,String>), InstallUpdate, InstalledUpdate(Result<String,String>), AutoCheckUpdates(bool), AutoInstallUpdates(bool), PreviewUpdates(bool), AutoRefreshModels(bool), ModelRefresh, UpdateTimer, OpenReleases,
+    Startup, Section(Section), Search(String), Background(String), PhotoPath(String), Pick(bool), Picked(bool,Result<Option<String>,String>), ImportPhoto, Imported(Result<(),String>), PhotoRendered(Result<image::Handle,String>), Blur(f32), Dim(f32), RemovePhoto, AutoConnect(bool), ResetAppearance, CopyChat, OpenFolder, CheckUpdates, UpdateResult(Result<Option<updates::Release>,String>), InstallUpdate, InstalledUpdate(Result<String,String>), RestartUpdated, AutoCheckUpdates(bool), AutoInstallUpdates(bool), PreviewUpdates(bool), AutoRefreshModels(bool), ModelRefresh, UpdateTimer, OpenReleases,
 }
 impl Space {
     fn subscription(&self)->Subscription<Message> {
@@ -185,6 +191,7 @@ impl Space {
     }
     fn chat_mutation_pending(&self)->bool{self.pending.values().any(|(p,_)|matches!(p,Pending::ArchiveChat|Pending::RestoreChat|Pending::RenameChat|Pending::Logout))}
     fn switch_allowed(&self)->bool{!self.busy&&!self.command_busy&&!self.update_installing&&!self.picker_busy&&self.login_id.is_none()&&!self.pending.values().any(|(p,_)|matches!(p,Pending::Login|Pending::CancelLogin|Pending::Logout|Pending::ArchiveChat|Pending::RestoreChat|Pending::RenameChat))}
+    fn can_install(&self)->bool{self.switch_allowed()&&!self.photo_busy&&!self.update_busy&&!self.update_installed&&self.prompt.trim().is_empty()&&self.auth_url.is_none()&&self.approvals.is_empty()}
     fn project_ready(&self)->bool { self.ready && !self.settings.web_mode && !self.update_installing && self.cwd.is_some() && !self.busy && !self.command_busy && !self.chat_mutation_pending() }
     fn save(&mut self) {
         self.dirty=None;
@@ -296,10 +303,16 @@ impl Space {
             Message::UpdateTimer=>return Task::done(Message::CheckUpdates),
             Message::CheckUpdates if !self.update_busy&&!self.update_installed=>{self.update_busy=true;self.update_status="Checking…".into();let preview=self.settings.preview_updates;return Task::perform(async move{tokio::task::spawn_blocking(move||updates::check(preview)).await.map_err(|e|e.to_string()).and_then(|r|r)},Message::UpdateResult);}
             Message::UpdateResult(r)=>{self.update_busy=false;match r{Ok(Some(v))=>{self.update_status=format!("Version {} is available.",v.version);self.available_update=Some(v);if self.settings.auto_install_updates&&!self.busy&&!self.command_busy&&!self.chat_mutation_pending(){return Task::done(Message::InstallUpdate);}},Ok(None)=>{self.available_update=None;self.update_status="No newer verified release found.".into();},Err(e)=>{self.available_update=None;self.update_status=e;}}}
-            Message::InstallUpdate if !self.update_busy&&!self.update_installed&&!self.busy&&!self.command_busy&&!self.chat_mutation_pending()=>{
+            Message::InstallUpdate if self.can_install()=>{
+                if let Err(e)=self.settings.save(){self.update_status=format!("Save failed: {e}");return Task::none();}
+                if std::env::var_os("CODESPACE_RESTART_SUPPORTED").as_deref()!=Some(std::ffi::OsStr::new("1")){self.update_status="Run the packaged AppImage to use automatic restart.".into();return Task::none();}
                 if let Some(release)=self.available_update.take(){self.update_busy=true;self.update_installing=true;self.update_status=format!("Downloading and verifying {}…",release.version);return Task::perform(async move{tokio::task::spawn_blocking(move||updates::install(release)).await.map_err(|e|e.to_string()).and_then(|r|r)},Message::InstalledUpdate);}
             }
-            Message::InstalledUpdate(r)=>{self.update_busy=false;self.update_installing=false;match r{Ok(v)=>{self.update_installed=true;self.update_status=v;},Err(e)=>self.update_status=format!("Update failed: {e}")}}
+            Message::InstalledUpdate(r)=>{self.update_busy=false;self.update_installing=false;match r{Ok(v)=>{self.update_installed=true;self.update_status=v;return Task::done(Message::RestartUpdated);},Err(e)=>self.update_status=format!("Update failed: {e}")}}
+            Message::RestartUpdated if self.update_installed=>{
+                if let Err(e)=self.settings.save(){self.update_status=format!("Update installed, but settings save failed: {e}. Retry restart or close manually.");return Task::none();}
+                self.dirty=None;self.disconnect();RESTART.store(true,std::sync::atomic::Ordering::Release);return iced::exit();
+            }
 
             Message::OpenReleases=>open_external(updates::RELEASES,&mut self.status),
             Message::Binary(v) if self.session.is_none()=>{self.settings.binary=v;self.dirty=Some(Instant::now());}
@@ -309,7 +322,7 @@ impl Space {
                 let home=match profiles::home(self.settings.active_profile){Ok(h)=>h,Err(e)=>{self.status=format!("Cannot prepare profile: {e}");return Task::none();}};
                 self.session=Some(codex::Session::start(self.settings.binary.clone(),home));
                 self.status="Connecting…".into();
-                self.rpc(Pending::Init,"initialize",json!({"clientInfo":{"name":"codespace","title":"CodeSpace","version":"0.13.0"}}));
+                self.rpc(Pending::Init,"initialize",json!({"clientInfo":{"name":"codespace","title":"CodeSpace","version":"0.14.0"}}));
             }
             Message::Disconnect=>{self.disconnect();self.status="Disconnected.".into();}
             Message::Refresh if self.ready && !self.busy=>{self.refresh();self.list();}
@@ -796,16 +809,17 @@ impl Space {
                 checkbox("Allow changes inside selected project (network off)",self.workspace_write).on_toggle(Message::Write),
                 text("Read-only by default. Workspace write access must be enabled for each session. Unsupported escalation requests are declined.").size(13)].spacing(14).into(),
             Section::Updates=>{
-                let mut check=self.btn("Check for updates");if !self.update_busy&&!self.update_installed{check=check.on_press(Message::CheckUpdates);}let mut install=self.btn("Download & install");if self.available_update.is_some()&&!self.update_busy&&!self.busy&&!self.command_busy&&!self.chat_mutation_pending(){install=install.on_press(Message::InstallUpdate);}
+                let mut check=self.btn("Check for updates");if !self.update_busy&&!self.update_installed{check=check.on_press(Message::CheckUpdates);}let mut install=self.btn("Download & install");if self.available_update.is_some()&&self.can_install(){install=install.on_press(Message::InstallUpdate);}let restart=if self.update_installed{self.btn("Restart now").on_press(Message::RestartUpdated)}else{self.btn("Restart now")};
                 column![text("Updates").size(26),text(concat!("CodeSpace ",env!("CARGO_PKG_VERSION"))).size(19),text(if self.settings.preview_updates{"Preview channel"}else{"Stable channel"}).size(13),checkbox("Check automatically at launch and every hour",self.settings.auto_check_updates).on_toggle(Message::AutoCheckUpdates),checkbox("Install updates automatically when idle",self.settings.auto_install_updates).on_toggle(Message::AutoInstallUpdates),checkbox("Include preview releases",self.settings.preview_updates).on_toggle(Message::PreviewUpdates),
-                    text(&self.update_status).size(15),row![check,install,self.btn("Open releases").style(self.button_style(1)).on_press(Message::OpenReleases)].spacing(8).wrap(),
-                    text("Updates use HTTPS and the GitHub asset SHA-256 digest. The previous AppImage is retained. Restart manually after installation; no sudo. Automatic installation is opt-in.").size(13)].spacing(16).into()
+                    text(&self.update_status).size(15),row![check,install,restart,self.btn("Open releases").style(self.button_style(1)).on_press(Message::OpenReleases)].spacing(8).wrap(),
+                    text("Updates verify the GitHub SHA-256 digest, replace the same AppImage and restart automatically. One non-executable rollback copy is kept in private settings. Finish active work and clear unsent drafts before installing. No sudo.").size(13)].spacing(16).into()
             }
         };
         let content=self.panel(scrollable(body).height(Length::Fill),Length::Fill).height(Length::Fill);
         if narrow{column![self.pick(sections,Some(self.section),Message::Section).width(Length::Fill),content].spacing(10).height(Length::Fill).into()}else{row![self.panel(scrollable(menu).height(Length::Fill),Length::Fixed(205.0)).height(Length::Fill),content].spacing(12).height(Length::Fill).into()}
     }
     fn view(&self)->Element<'_,Message> {
+        if self.update_installing{return container(column![text("Updating CodeSpace").size(28),text(&self.update_status).size(15),text("The window will restart automatically after verification.").size(13)].spacing(14)).center_x(Length::Fill).center_y(Length::Fill).into();}
         let mut choose=self.btn("…").style(self.button_style(1)).padding(10);
         if !self.picker_busy&&!self.busy&&!self.command_busy{choose=choose.on_press(Message::Pick(true));}
         let mut use_project=self.btn("Open project").width(Length::Fill).style(self.button_style(1));

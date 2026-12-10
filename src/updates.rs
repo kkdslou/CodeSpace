@@ -1,6 +1,6 @@
 use serde_json::Value;
 use sha2::{Digest,Sha256};
-use std::{fs,io::{Read,Write},path::{Path,PathBuf},os::unix::fs::{MetadataExt,PermissionsExt},process::{Command,Stdio}};
+use std::{fs,io::{Read,Write},path::{Path,PathBuf},os::unix::{fs::{MetadataExt,PermissionsExt,OpenOptionsExt},io::AsRawFd},process::{Command,Stdio}};
 pub const RELEASES:&str="https://github.com/kkdslou/CodeSpace/releases";
 const MAX_IMAGE:u64=512*1024*1024;
 #[derive(Debug,Clone)]
@@ -55,10 +55,56 @@ fn verify(path:&Path,r:&Release)->Result<(),String>{
     if format!("{:x}",hasher.finalize())!=r.digest{return Err("SHA-256 verification failed.".into());}
     Ok(())
 }
+fn private_dir(path:&Path)->Result<(),String>{
+    match fs::create_dir(path){
+        Ok(())=>{},Err(e) if e.kind()==std::io::ErrorKind::AlreadyExists=>{},Err(e)=>return Err(e.to_string())
+    }
+    let m=fs::symlink_metadata(path).map_err(|e|e.to_string())?;
+    if !m.is_dir()||m.uid()!=unsafe{libc::geteuid()}{return Err("Invalid private update directory.".into());}
+    fs::set_permissions(path,fs::Permissions::from_mode(0o700)).map_err(|e|e.to_string())
+}
+fn update_dir()->Result<PathBuf,String>{
+    let settings=crate::settings::file().ok_or("No config directory available.")?;
+    let root=settings.parent().ok_or("Invalid config directory.")?;
+    fs::create_dir_all(root.parent().ok_or("Invalid config parent.")?).map_err(|e|e.to_string())?;
+    private_dir(root)?;
+    let dir=root.join("updates");private_dir(&dir)?;Ok(dir)
+}
+fn lock_updates(dir:&Path)->Result<fs::File,String>{
+    let f=fs::OpenOptions::new().write(true).create(true).mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW|libc::O_NONBLOCK).open(dir.join("install.lock")).map_err(|e|e.to_string())?;
+    let meta=f.metadata().map_err(|e|e.to_string())?;
+    if !meta.is_file()||meta.uid()!=unsafe{libc::geteuid()}{return Err("Invalid update lock.".into());}
+    if unsafe{libc::flock(f.as_raw_fd(),libc::LOCK_EX|libc::LOCK_NB)}!=0{return Err("Another CodeSpace update is running.".into());}
+    Ok(f)
+}
+fn same_file(a:&fs::Metadata,b:&fs::Metadata)->bool{
+    a.dev()==b.dev()&&a.ino()==b.ino()&&a.len()==b.len()&&a.mtime()==b.mtime()&&a.mtime_nsec()==b.mtime_nsec()&&b.is_file()
+}
+fn replace_image(tmp:tempfile::NamedTempFile,path:&Path,original:&fs::Metadata,backup_dir:&Path)->Result<(),String>{
+    let mut old=fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW|libc::O_NONBLOCK).open(path).map_err(|e|e.to_string())?;
+    if !same_file(original,&old.metadata().map_err(|e|e.to_string())?){return Err("AppImage changed during update.".into());}
+    // Copy rather than hard-link: config and Desktop may be on different filesystems.
+    // The rollback image is deliberately non-executable and never put on Desktop.
+    let mut backup=tempfile::Builder::new().prefix(".previous-").tempfile_in(backup_dir).map_err(|e|e.to_string())?;
+    let n=std::io::copy(&mut (&mut old).take(original.len()+1),backup.as_file_mut()).map_err(|e|e.to_string())?;
+    if n!=original.len()||!same_file(original,&old.metadata().map_err(|e|e.to_string())?){return Err("Original changed while backing up.".into());}
+    backup.as_file().set_permissions(fs::Permissions::from_mode(0o600)).map_err(|e|e.to_string())?;
+    backup.as_file().sync_all().map_err(|e|e.to_string())?;
+    backup.persist(backup_dir.join("previous.AppImage")).map_err(|e|format!("Cannot save rollback copy: {e}"))?;
+    fs::File::open(backup_dir).and_then(|f|f.sync_all()).map_err(|e|e.to_string())?;
+    if !same_file(original,&fs::symlink_metadata(path).map_err(|e|e.to_string())?){return Err("AppImage changed before replacement.".into());}
+    tmp.persist(path).map_err(|e|format!("Cannot replace AppImage: {e}"))?;
+    let _=fs::File::open(path.parent().ok_or("Missing application directory")?).and_then(|f|f.sync_all());
+    Ok(())
+}
 pub fn install(r:Release)->Result<String,String>{
     let current=version(env!("CARGO_PKG_VERSION")).ok_or("Invalid version")?;
     if !version(&r.version).is_some_and(|v|v>current)||!valid_digest(&r.digest)||r.size>MAX_IMAGE{return Err("Invalid update metadata.".into());}
+    let backup_dir=update_dir()?;
+    let _lock=lock_updates(&backup_dir)?;
     let path=image_path()?;
+    if verify(&path,&r).is_ok(){return Ok(format!("Version {} is already installed. Restarting…",r.version));}
     let dir=path.parent().ok_or("Missing application directory")?;
     let original=fs::symlink_metadata(&path).map_err(|e|e.to_string())?;
     let mut tmp=tempfile::Builder::new().prefix(".codespace-update-").tempfile_in(dir).map_err(|e|e.to_string())?;
@@ -73,13 +119,8 @@ pub fn install(r:Release)->Result<String,String>{
         verify(tmp.path(),&r)?;
         tmp.as_file().set_permissions(fs::Permissions::from_mode(0o700)).map_err(|e|e.to_string())?;
         tmp.as_file().sync_all().map_err(|e|e.to_string())?;
-        let now=fs::symlink_metadata(&path).map_err(|e|e.to_string())?;
-        if original.ino()!=now.ino()||original.dev()!=now.dev()||!now.is_file(){return Err("AppImage changed during update.".into());}
-        let backup=dir.join(format!("CodeSpace-{}.backup.AppImage",env!("CARGO_PKG_VERSION")));
-        fs::hard_link(&path,&backup).map_err(|e|format!("Cannot create rollback copy: {e}"))?;
-        if let Err(e)=tmp.persist(&path){let _=fs::remove_file(&backup);return Err(format!("Cannot replace AppImage: {e}"));}
-        let _=fs::File::open(dir).and_then(|f|f.sync_all());
-        Ok(format!("Version {} installed. Close and reopen the same AppImage. Backup: {}",r.version,backup.file_name().unwrap_or_default().to_string_lossy()))
+        replace_image(tmp,&path,&original,&backup_dir)?;
+        Ok(format!("Version {} installed. Restarting…",r.version))
     })();
     if result.is_err(){let _=child.kill();let _=child.wait();}
     result
@@ -93,6 +134,24 @@ pub fn install(r:Release)->Result<String,String>{
         assert!(release(&r,true).is_some());assert!(release(&r,false).is_none());
         let mut bad=r.clone();bad["assets"][0]["name"]=json!("other.AppImage");assert!(release(&bad,true).is_none());
         let mut bad=r;bad["assets"][0]["digest"]=json!("sha256:abc");assert!(release(&bad,true).is_none());
+    }
+    #[test]fn replacement_keeps_one_original_path(){
+        let root=tempfile::tempdir().unwrap();let desktop=root.path().join("desktop");let backup=root.path().join("private");
+        fs::create_dir(&desktop).unwrap();fs::create_dir(&backup).unwrap();
+        let path=desktop.join("CodeSpace.AppImage");fs::write(&path,b"old").unwrap();
+        fs::write(backup.join("previous.AppImage"),b"older").unwrap();
+        let original=fs::symlink_metadata(&path).unwrap();
+        let mut next=tempfile::NamedTempFile::new_in(&desktop).unwrap();next.write_all(b"new").unwrap();
+        replace_image(next,&path,&original,&backup).unwrap();
+        assert_eq!(fs::read(&path).unwrap(),b"new");assert_eq!(fs::read(backup.join("previous.AppImage")).unwrap(),b"old");
+        assert_eq!(fs::read_dir(&desktop).unwrap().count(),1);
+        assert_eq!(fs::metadata(backup.join("previous.AppImage")).unwrap().mode()&0o777,0o600);
+    }
+    #[test]fn replacement_refuses_changed_original(){
+        let root=tempfile::tempdir().unwrap();let p=root.path().join("app");fs::write(&p,b"old").unwrap();
+        let original=fs::symlink_metadata(&p).unwrap();fs::write(&p,b"changed").unwrap();
+        let mut next=tempfile::NamedTempFile::new_in(root.path()).unwrap();next.write_all(b"new").unwrap();
+        assert!(replace_image(next,&p,&original,root.path()).is_err());assert_eq!(fs::read(&p).unwrap(),b"changed");
     }
     #[test]fn rejects_wrong_header(){assert!(!appimage_header(&[0;12]));}
     #[test]fn checksum_verification(){
