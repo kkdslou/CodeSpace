@@ -1,4 +1,4 @@
-# CodeSpace 0.6.0 — development preview
+# CodeSpace 0.7.0 — development preview
 
 Lightweight, customizable, unofficial Codex desktop client for Linux. Native Rust/Iced interface, no embedded browser engine.
 
@@ -32,9 +32,13 @@ MIT license. Not affiliated with OpenAI or GitHub. Account access and rate limit
 Download the CodeSpace-AppImage-x86_64 artifact from a successful [Linux build](https://github.com/kkdslou/CodeSpace/actions). Extract the ZIP, then:
 
 ```sh
-sha256sum -c CodeSpace-0.6.0-x86_64.AppImage.sha256
-chmod +x CodeSpace-0.6.0-x86_64.AppImage
-./CodeSpace-0.6.0-x86_64.AppImage
+sha256sum -c CodeSpace-0.7.0-x86_64.AppImage.sha256
+chmod +x CodeSpace-0.7.0-x86_64.AppImage
+./CodeSpace-0.7.0-x86_64.AppImage
 ```
 
-If FUSE is unavailable, use `./CodeSpace-0.6.0-x86_64.AppImage --appimage-extract-and-run`. No sudo or system upgrade is required by the application. The AppImage includes the unmodified official Codex 0.175.0 Linux package (Apache-2.0; upstream license and notice included). Select the default `codex` executable to use it, or enter an absolute path to your own compatible installation. Credentials stay with the official engine. GPU drivers, desktop integration, sign-in and real workspace operations still require target-system testing.
+If FUSE is unavailable, use `./CodeSpace-0.7.0-x86_64.AppImage --appimage-extract-and-run`. No sudo or system upgrade is required by the application. The AppImage includes the unmodified official Codex 0.175.0 Linux package (Apache-2.0; upstream license and notice included). Select the default `codex` executable to use it, or enter an absolute path to your own compatible installation. Credentials stay with the official engine. GPU drivers, desktop integration, sign-in and real workspace operations still require target-system testing.
+
+## Appearance and updates
+
+White/red default with selectable accent and base colors, local PNG/JPEG/WebP backgrounds, debounced blur and dimming, and opaque low-power mode. Wallpaper is copied to the local config directory; preferences survive restarts. Account credentials remain managed by Codex. Automatic connection restores the most recent project. Update discovery reads public GitHub releases; installation stays manual. Native file picker uses installed kdialog or zenity with manual path fallback.

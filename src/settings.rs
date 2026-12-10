@@ -10,16 +10,22 @@ pub struct Settings {
     pub radius: f32,
     pub accent: String,
     pub low_power: bool,
+    pub background: String,
+    pub photo: bool,
+    pub blur: f32,
+    pub dim: f32,
+    pub auto_connect: bool,
+    pub schema: u32,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { binary:"codex".into(), recent:vec![], opacity:0.89, radius:14.0,
-            accent:"Silver".into(), low_power:false }
+        Self { binary:"codex".into(), recent:vec![], opacity:0.96, radius:14.0,
+            accent:"Red".into(), low_power:false, background:"White".into(), photo:false, blur:0.0, dim:0.0, auto_connect:true, schema:1 }
     }
 }
 
-fn file() -> Option<PathBuf> {
+pub fn file() -> Option<PathBuf> {
     let root = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from)
         .filter(|p| p.is_absolute()).or_else(|| std::env::var_os("HOME").map(|p| PathBuf::from(p).join(".config")))?;
     Some(root.join("codespace/settings.json"))
@@ -28,7 +34,7 @@ fn file() -> Option<PathBuf> {
 impl Settings {
     pub fn load() -> Self {
         let mut s = file().and_then(|p|fs::read(p).ok()).and_then(|v|serde_json::from_slice::<Self>(&v).ok()).unwrap_or_default();
-        s.opacity=s.opacity.clamp(0.65,1.0); s.radius=s.radius.clamp(0.0,24.0); s.recent.truncate(20); s
+        s.opacity=s.opacity.clamp(0.65,1.0); s.radius=s.radius.clamp(0.0,24.0); s.recent.truncate(20); s.blur=s.blur.clamp(0.0,30.0);s.dim=s.dim.clamp(0.0,0.8); s
     }
     pub fn save(&self) -> io::Result<()> {
         let p=file().ok_or_else(||io::Error::new(io::ErrorKind::NotFound,"No config home"))?;

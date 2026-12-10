@@ -15,6 +15,8 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - name: Install build libraries on CI runner
         run: |
           sudo apt-get update
@@ -44,5 +46,25 @@ jobs:
           compression-level: 0
           if-no-files-found: error
           path: |
-            CodeSpace-0.6.0-x86_64.AppImage
-            CodeSpace-0.6.0-x86_64.AppImage.sha256
+            CodeSpace-0.7.0-x86_64.AppImage
+            CodeSpace-0.7.0-x86_64.AppImage.sha256
+
+  publish:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: CodeSpace-AppImage-x86_64
+          path: release
+      - name: Publish preview
+        run: |
+          cd release
+          sha256sum -c CodeSpace-0.7.0-x86_64.AppImage.sha256
+          gh release create v0.7.0 --target "${{ github.sha }}" --title "CodeSpace 0.7.0 — Appearance preview" --prerelease --notes "White/red redesign, local wallpapers, settings and update discovery. Linux x86_64; desktop testing required." CodeSpace-0.7.0-x86_64.AppImage CodeSpace-0.7.0-x86_64.AppImage.sha256
