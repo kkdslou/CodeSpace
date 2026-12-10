@@ -267,6 +267,11 @@ impl Space {
             Message::AccountsDiscovered(results)=>{
                 self.discovering_accounts=false;
                 for (i,result) in results{if i<profiles::COUNT&&i!=self.settings.active_profile{if let Ok(identity)=result{self.settings.identities[i]=identity;}}}
+                // Keep the currently verified account when discovery finds the same login in another slot.
+                let active=self.settings.active_profile;
+                let mut order=vec![active];order.extend((0..profiles::COUNT).filter(|i|*i!=active));
+                let mut seen:Vec<profiles::Identity>=vec![];
+                for i in order{if let Some(id)=self.settings.identities[i].clone(){if seen.iter().any(|other|id.same_user(other)){self.settings.identities[i]=None;}else{seen.push(id);}}}
                 self.save();
             }
             Message::AddAccount if self.switch_allowed()&&self.prompt.trim().is_empty()&&!self.settings.web_mode=>{
@@ -287,9 +292,9 @@ impl Space {
                 self.adding_account=false;self.settings.switch_profile(index);self.project=if self.settings.restore_project{self.settings.recent.first().cloned().unwrap_or_default()}else{String::new()};self.save();self.status="Connecting to selected account…".into();
                 if !self.settings.web_mode{return Task::done(Message::Connect);}
             }
-            Message::SwitchMode(web) if self.switch_allowed()=>{if self.settings.web_mode!=web{self.disconnect();self.prompt.clear();self.command.clear();self.settings.web_mode=web;self.tab=Tab::Chat;self.compact_drawer=false;self.save();self.status=if web{"ChatGPT opens in your browser.".into()}else{"Connecting to Codex…".into()};if !web{return Task::done(Message::Connect);}}}
+            Message::SwitchMode(web) if self.switch_allowed()&&self.prompt.trim().is_empty()=>{if self.settings.web_mode!=web{self.disconnect();self.prompt.clear();self.command.clear();self.settings.web_mode=web;self.tab=Tab::Chat;self.compact_drawer=false;self.save();self.status=if web{"ChatGPT opens in your browser.".into()}else{"Connecting to Codex…".into()};if !web{return Task::batch([Task::done(Message::Connect),Task::done(Message::DiscoverAccounts)]);}}}
             Message::OpenChatGPT=>open_external("https://chatgpt.com/",&mut self.status),
-            Message::Startup=>{let mut tasks=vec![];if self.settings.auto_check_updates{tasks.push(Task::done(Message::CheckUpdates));}if self.settings.auto_connect&&!self.settings.web_mode{tasks.push(Task::done(Message::Connect));}if !self.settings.web_mode{tasks.push(Task::done(Message::DiscoverAccounts));}if self.settings.photo&&!self.settings.low_power{tasks.push(self.render_photo());}return Task::batch(tasks);}
+            Message::Startup=>{let mut tasks=vec![];if self.settings.auto_check_updates{tasks.push(Task::done(Message::CheckUpdates));}if self.settings.auto_connect&&!self.settings.web_mode{tasks.push(Task::done(Message::Connect));}if self.settings.auto_connect&&!self.settings.web_mode{tasks.push(Task::done(Message::DiscoverAccounts));}if self.settings.photo&&!self.settings.low_power{tasks.push(self.render_photo());}return Task::batch(tasks);}
             Message::ButtonRadius(v)=>{self.settings.button_radius=v;self.dirty=Some(Instant::now());}
             Message::InputRadius(v)=>{self.settings.input_radius=v;self.dirty=Some(Instant::now());}
             Message::SidebarWidth(v)=>{self.settings.sidebar_width=v;self.dirty=Some(Instant::now());}
@@ -366,7 +371,7 @@ impl Space {
             Message::CancelLogin=>{
                 if let Some(id)=self.login_id.clone() {self.rpc(Pending::CancelLogin,"account/login/cancel",json!({"loginId":id}));}
             }
-            Message::Logout if self.ready && !self.busy && !self.command_busy && !self.chat_mutation_pending() && self.login_id.is_none() && !self.pending.values().any(|(p,_)|*p==Pending::Login)=>{
+            Message::Logout if self.ready && !self.discovering_accounts && !self.busy && !self.command_busy && !self.chat_mutation_pending() && self.login_id.is_none() && !self.pending.values().any(|(p,_)|*p==Pending::Login)=>{
                 self.rpc(Pending::Logout,"account/logout",json!({}));
             }
             Message::UseProject if self.ready && self.account_verified && !self.busy && !self.command_busy && !self.chat_mutation_pending()=>{
