@@ -1,4 +1,4 @@
-# CodeSpace 0.12.0 — development preview
+# CodeSpace 0.13.0 — development preview
 
 Lightweight, customizable, unofficial Codex desktop client for Linux. Native Rust/Iced interface, no embedded browser engine.
 
@@ -32,12 +32,12 @@ MIT license. Not affiliated with OpenAI or GitHub. Account access and rate limit
 Download the CodeSpace-AppImage-x86_64 artifact from a successful [Linux build](https://github.com/kkdslou/CodeSpace/actions). Extract the ZIP, then:
 
 ```sh
-sha256sum -c CodeSpace-0.12.0-x86_64.AppImage.sha256
-chmod +x CodeSpace-0.12.0-x86_64.AppImage
-./CodeSpace-0.12.0-x86_64.AppImage
+sha256sum -c CodeSpace-0.13.0-x86_64.AppImage.sha256
+chmod +x CodeSpace-0.13.0-x86_64.AppImage
+./CodeSpace-0.13.0-x86_64.AppImage
 ```
 
-If FUSE is unavailable, use `./CodeSpace-0.12.0-x86_64.AppImage --appimage-extract-and-run`. No sudo or system upgrade is required by the application. The AppImage includes the unmodified official Codex 0.175.0 Linux package (Apache-2.0; upstream license and notice included). Select the default `codex` executable to use it, or enter an absolute path to your own compatible installation. Credentials stay with the official engine. GPU drivers, desktop integration, sign-in and real workspace operations still require target-system testing.
+If FUSE is unavailable, use `./CodeSpace-0.13.0-x86_64.AppImage --appimage-extract-and-run`. No sudo or system upgrade is required by the application. The AppImage includes the unmodified official Codex 0.175.0 Linux package (Apache-2.0; upstream license and notice included). Select the default `codex` executable to use it, or enter an absolute path to your own compatible installation. Credentials stay with the official engine. GPU drivers, desktop integration, sign-in and real workspace operations still require target-system testing.
 
 ## Appearance and updates
 
@@ -62,3 +62,7 @@ Layout presets, panel colors, border thickness, control padding, wallpaper satur
 ## Model and application updates
 
 The model catalog refreshes on connection, account changes and every five minutes when idle, including pagination (up to ten pages). The catalog is supplied by the bundled Codex engine and may be cached; it is not proof of account entitlement. New engine builds can be distributed with CodeSpace releases. AppImage update checks run at launch and hourly while the app is open, with an opt-in automatic installation toggle. Downloads are restricted to HTTPS and matched against GitHub's asset SHA-256 digest, size and AppImage header. Installation replaces the original user-owned AppImage atomically, keeps a versioned rollback hard link, and requires manually restarting the application. Checksums are not independent cryptographic publisher signatures. No sudo, no system package upgrades, no background service. Update checks require curl on the host. If an existing backup blocks installation, keep it and move it to a different location manually before retrying. Updates cannot be installed from extracted directories without a valid APPIMAGE path.
+
+## Profiles and modes
+
+Choose Codex or GPT · Web. GPT · Web opens the official ChatGPT in the system browser; it is not a native ChatGPT integration and the browser's accounts are independent. Three Codex profiles can retain their own credentials and history using Codex home directories. Profile 1 preserves the existing Codex home; profiles 2 and 3 use separate private local directories and the official file credential store. Only one profile is active, switching is manual and blocked during active turns or sign-in. No automatic account rotation or pooling of quotas. Model preferences and recent project lists follow the selected profile; UI preferences are global. No credentials are copied into CodeSpace settings. Live sign-in and profile isolation require testing with real accounts. Native GPT integration would require the documented Sign in with ChatGPT OAuth flow and separate authorization for inference.

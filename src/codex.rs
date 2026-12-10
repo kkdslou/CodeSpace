@@ -11,12 +11,17 @@ pub struct Session {
 }
 
 impl Session {
-    pub fn start(binary: String) -> Self {
+    pub fn start(binary: String, home:Option<std::path::PathBuf>) -> Self {
         let (tx, rx) = mpsc::sync_channel::<Value>(128);
         let (events, receiver) = mpsc::sync_channel(256);
         thread::spawn(move || {
-            let result = Command::new(binary).args(["app-server", "--listen", "stdio://"])
-                .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn();
+            let mut command=Command::new(binary);
+            command.args(["app-server","--listen","stdio://"]);
+            if let Some(home)=home{
+                command.env("CODEX_HOME",home).args(["-c","cli_auth_credentials_store=\"file\""]);
+                for key in ["OPENAI_API_KEY","CODEX_API_KEY","OPENAI_IDENTITY_TOKEN_FILE","CODEX_AUTH_JSON"]{command.env_remove(key);}
+            }
+            let result=command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn();
             let mut child = match result {
                 Ok(child) => child,
                 Err(e) => { let _ = events.send(Event::Closed(format!("Cannot launch Codex: {e}"))); return; }

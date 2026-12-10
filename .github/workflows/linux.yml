@@ -46,8 +46,8 @@ jobs:
           compression-level: 0
           if-no-files-found: error
           path: |
-            CodeSpace-0.12.0-x86_64.AppImage
-            CodeSpace-0.12.0-x86_64.AppImage.sha256
+            CodeSpace-0.13.0-x86_64.AppImage
+            CodeSpace-0.13.0-x86_64.AppImage.sha256
 
   publish:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
@@ -66,5 +66,5 @@ jobs:
       - name: Publish preview
         run: |
           cd release
-          sha256sum -c CodeSpace-0.12.0-x86_64.AppImage.sha256
-          gh release create v0.12.0 --target "${{ github.sha }}" --title "CodeSpace 0.12.0 — Automatic updates preview" --prerelease --notes "Automatic model catalog refresh, paginated model discovery and verified AppImage self-updates. Linux x86_64; desktop testing required." CodeSpace-0.12.0-x86_64.AppImage CodeSpace-0.12.0-x86_64.AppImage.sha256
+          sha256sum -c CodeSpace-0.13.0-x86_64.AppImage.sha256
+          gh release create v0.13.0 --target "${{ github.sha }}" --title "CodeSpace 0.13.0 — Profiles and modes preview" --prerelease --notes "Three manually selected Codex profiles and an official ChatGPT browser mode. Linux x86_64; desktop testing required." CodeSpace-0.13.0-x86_64.AppImage CodeSpace-0.13.0-x86_64.AppImage.sha256

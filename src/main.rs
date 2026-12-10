@@ -1,6 +1,7 @@
 mod codex;
 mod settings;
 mod storage;
+mod profiles;
 mod appearance;
 mod updates;
 
@@ -119,6 +120,7 @@ enum Message {
     ButtonRadius(f32), InputRadius(f32), SidebarWidth(f32), UiScale(f32), ChatSize(f32), Spacing(f32), Borders(bool), SidebarVisible(bool), PhotoFit(String), FontFamily(String), ShowStatus(bool), AccentDraft(String), BaseDraft(String), ApplyAccent, ApplyBase,
     RestoreProject(bool), ShowEmail(bool), HistoryChunk(String), IdlePoll(String), LoadArchive(bool), ArchiveCurrent, RestoreChat(String), RenameDraft(String), RenameCurrent, RefreshPlugins, RefreshMcp, OpenConfig, ClearRecent, CopyDiagnostics,
     PanelColor(String), ButtonPadding(f32), BorderWidth(f32), PhotoSaturation(f32), RememberProjects(bool), ShowCopy(bool), ShowModelPicker(bool), ShowConsole(bool), Preset(String),
+    SelectProfile(usize), SwitchMode(bool), OpenChatGPT,
     Resize(f32), ToggleSidebar, ColorTarget(bool), ColorChannel(usize,f32), MoreHistory,
     Startup, Section(Section), Search(String), Background(String), PhotoPath(String), Pick(bool), Picked(bool,Result<Option<String>,String>), ImportPhoto, Imported(Result<(),String>), PhotoRendered(Result<image::Handle,String>), Blur(f32), Dim(f32), RemovePhoto, AutoConnect(bool), ResetAppearance, CopyChat, OpenFolder, CheckUpdates, UpdateResult(Result<Option<updates::Release>,String>), InstallUpdate, InstalledUpdate(Result<String,String>), AutoCheckUpdates(bool), AutoInstallUpdates(bool), PreviewUpdates(bool), AutoRefreshModels(bool), ModelRefresh, UpdateTimer, OpenReleases,
 }
@@ -182,7 +184,8 @@ impl Space {
         } else {json!({"type":"readOnly"})}
     }
     fn chat_mutation_pending(&self)->bool{self.pending.values().any(|(p,_)|matches!(p,Pending::ArchiveChat|Pending::RestoreChat|Pending::RenameChat|Pending::Logout))}
-    fn project_ready(&self)->bool { self.ready && !self.update_installing && self.cwd.is_some() && !self.busy && !self.command_busy && !self.chat_mutation_pending() }
+    fn switch_allowed(&self)->bool{!self.busy&&!self.command_busy&&!self.update_installing&&!self.picker_busy&&self.login_id.is_none()&&!self.pending.values().any(|(p,_)|matches!(p,Pending::Login|Pending::CancelLogin|Pending::Logout|Pending::ArchiveChat|Pending::RestoreChat|Pending::RenameChat))}
+    fn project_ready(&self)->bool { self.ready && !self.settings.web_mode && !self.update_installing && self.cwd.is_some() && !self.busy && !self.command_busy && !self.chat_mutation_pending() }
     fn save(&mut self) {
         self.dirty=None;
         if let Err(e)=self.settings.save() {self.status=format!("Settings save failed: {e}");}
@@ -199,7 +202,7 @@ impl Space {
             Message::ButtonPadding(v)=>{self.settings.button_padding=v;self.dirty=Some(Instant::now());}
             Message::BorderWidth(v)=>{self.settings.border_width=v;self.dirty=Some(Instant::now());}
             Message::PhotoSaturation(v)=>{self.settings.photo_saturation=v;self.dirty=Some(Instant::now());self.photo_dirty=true;self.photo_changed=Some(Instant::now());}
-            Message::RememberProjects(v)=>{self.settings.remember_projects=v;if !v{self.settings.recent.clear();}self.save();}
+            Message::RememberProjects(v)=>{self.settings.remember_projects=v;if !v{self.settings.recent.clear();for p in &mut self.settings.profile_prefs{p.recent.clear();}}self.save();}
             Message::ShowCopy(v)=>{self.settings.show_copy=v;self.save();}
             Message::ShowModelPicker(v)=>{self.settings.show_model_picker=v;self.save();}
             Message::ShowConsole(v)=>{self.settings.show_console=v;if !v&&self.tab==Tab::Terminal{self.tab=Tab::Chat;}self.save();}
@@ -245,7 +248,15 @@ impl Space {
             Message::OpenConfig=>{if let Some(path)=settings::file().and_then(|p|p.parent().map(|p|p.to_path_buf())){if let Err(e)=std::fs::create_dir_all(&path){self.status=e.to_string();}else{open_external(&path.to_string_lossy(),&mut self.status);}}}
             Message::ClearRecent=>{self.settings.recent.clear();self.save();self.status="Recent project list cleared.".into();}
             Message::CopyDiagnostics=>return iced::clipboard::write(format!("CodeSpace {}\nOS: {}\nArchitecture: {}\nEngine: {}\nTheme: {}\nModels available: {}\nLow power: {}\nWindow width: {:.0}",env!("CARGO_PKG_VERSION"),std::env::consts::OS,std::env::consts::ARCH,if self.ready{"connected"}else{"disconnected"},self.settings.background,self.models.len(),self.settings.low_power,self.window_width)),
-            Message::Startup=>{let mut tasks=vec![];if self.settings.auto_check_updates{tasks.push(Task::done(Message::CheckUpdates));}if self.settings.auto_connect{tasks.push(Task::done(Message::Connect));}if self.settings.photo&&!self.settings.low_power{tasks.push(self.render_photo());}return Task::batch(tasks);}
+            Message::SelectProfile(index) if index<profiles::COUNT&&index!=self.settings.active_profile&&self.switch_allowed()=>{
+                if let Err(e)=profiles::home(index){self.status=format!("Cannot prepare profile: {e}");return Task::none();}
+                self.disconnect();self.prompt.clear();self.command.clear();self.search.clear();self.cwd=None;self.model_pages.clear();self.model_default=None;self.model_cursor=None;
+                self.settings.switch_profile(index);self.project=if self.settings.restore_project{self.settings.recent.first().cloned().unwrap_or_default()}else{String::new()};self.save();self.status=format!("{} selected. Sign in if needed.",profiles::label(index));
+                if !self.settings.web_mode{return Task::done(Message::Connect);}
+            }
+            Message::SwitchMode(web) if self.switch_allowed()=>{if self.settings.web_mode!=web{self.disconnect();self.prompt.clear();self.command.clear();self.settings.web_mode=web;self.tab=Tab::Chat;self.compact_drawer=false;self.save();self.status=if web{"ChatGPT opens in your browser.".into()}else{"Connecting to Codex…".into()};if !web{return Task::done(Message::Connect);}}}
+            Message::OpenChatGPT=>open_external("https://chatgpt.com/",&mut self.status),
+            Message::Startup=>{let mut tasks=vec![];if self.settings.auto_check_updates{tasks.push(Task::done(Message::CheckUpdates));}if self.settings.auto_connect&&!self.settings.web_mode{tasks.push(Task::done(Message::Connect));}if self.settings.photo&&!self.settings.low_power{tasks.push(self.render_photo());}return Task::batch(tasks);}
             Message::ButtonRadius(v)=>{self.settings.button_radius=v;self.dirty=Some(Instant::now());}
             Message::InputRadius(v)=>{self.settings.input_radius=v;self.dirty=Some(Instant::now());}
             Message::SidebarWidth(v)=>{self.settings.sidebar_width=v;self.dirty=Some(Instant::now());}
@@ -294,10 +305,11 @@ impl Space {
             Message::Binary(v) if self.session.is_none()=>{self.settings.binary=v;self.dirty=Some(Instant::now());}
             Message::Project(v)=>self.project=v,
             Message::Recent(v)=>self.project=v,
-            Message::Connect if self.session.is_none()=>{
-                self.session=Some(codex::Session::start(self.settings.binary.clone()));
+            Message::Connect if self.session.is_none()&&!self.settings.web_mode=>{
+                let home=match profiles::home(self.settings.active_profile){Ok(h)=>h,Err(e)=>{self.status=format!("Cannot prepare profile: {e}");return Task::none();}};
+                self.session=Some(codex::Session::start(self.settings.binary.clone(),home));
                 self.status="Connecting…".into();
-                self.rpc(Pending::Init,"initialize",json!({"clientInfo":{"name":"codespace","title":"CodeSpace","version":"0.12.0"}}));
+                self.rpc(Pending::Init,"initialize",json!({"clientInfo":{"name":"codespace","title":"CodeSpace","version":"0.13.0"}}));
             }
             Message::Disconnect=>{self.disconnect();self.status="Disconnected.".into();}
             Message::Refresh if self.ready && !self.busy=>{self.refresh();self.list();}
@@ -644,11 +656,16 @@ impl Space {
     fn section_button<'a>(&self,label:&str,section:Section)->iced::widget::Button<'a,Message>{
         self.btn(text(label.to_owned()).size(13)).padding([8,10]).style(self.button_style(if self.section==section{1}else{2})).on_press(Message::Section(section))
     }
+    fn profile_picker(&self)->Element<'_,Message>{
+        let mut items=row![].spacing(5);
+        for i in 0..profiles::COUNT{let mut b=self.btn(profiles::label(i)).style(self.button_style(if i==self.settings.active_profile{0}else{1}));if self.switch_allowed()&&i!=self.settings.active_profile{b=b.on_press(Message::SelectProfile(i));}items=items.push(b);}
+        items.wrap().into()
+    }
     fn account_view(&self)->Element<'_,Message>{
         let mut engine=self.input("Codex executable",&self.settings.binary).padding(11);
         if self.session.is_none(){engine=engine.on_input(Message::Binary);}
         let connect=if self.session.is_some(){self.btn("Disconnect").style(self.button_style(1)).on_press(Message::Disconnect)}else{self.btn("Connect").on_press(Message::Connect)};
-        let mut content=column![text("Account").size(26),text(&self.account).size(18),text(&self.limits).size(14),
+        let mut content=column![text("Account").size(26),self.profile_picker(),text(profiles::label(self.settings.active_profile)).size(13),text(&self.account).size(18),text(&self.limits).size(14),
             
             text("Engine").size(17),row![engine,connect].spacing(8),
             checkbox("Connect automatically on launch",self.settings.auto_connect).on_toggle(Message::AutoConnect)].spacing(16);
@@ -794,7 +811,7 @@ impl Space {
         let mut use_project=self.btn("Open project").width(Length::Fill).style(self.button_style(1));
         if self.ready&&!self.busy&&!self.command_busy{use_project=use_project.on_press(Message::UseProject);}
         let mut new_chat=self.btn("+  New chat").padding(12).width(Length::Fill);if self.project_ready(){new_chat=new_chat.on_press(Message::NewChat);}
-        let mut sidebar=column![text("CodeSpace").size(28).color(appearance::accent(&self.settings.accent)),
+        let mut sidebar=column![text("CodeSpace").size(28).color(appearance::accent(&self.settings.accent)),self.profile_picker(),
             new_chat,
             row![self.input("Project folder",&self.project).padding(10).on_input(Message::Project).width(Length::Fill),choose].spacing(5),use_project].spacing(10);
         if !self.settings.recent.is_empty(){sidebar=sidebar.push(self.pick(self.settings.recent.clone(),None::<String>,Message::Recent).placeholder("Recent projects").width(Length::Fill));}
@@ -812,8 +829,9 @@ impl Space {
         let compact=self.compact();
         let sidebar=self.panel(sidebar,if compact{Length::Fill}else{Length::Fixed(self.settings.sidebar_width)}).height(Length::Fill);
         let mut tabs=row![self.btn("☰").style(self.button_style(2)).on_press(Message::ToggleSidebar)].spacing(6);
+        let mut codex=self.btn("Codex").style(self.button_style(if self.settings.web_mode{2}else{0}));let mut gpt=self.btn("GPT · Web").style(self.button_style(if self.settings.web_mode{0}else{2}));if self.switch_allowed(){codex=codex.on_press(Message::SwitchMode(false));gpt=gpt.on_press(Message::SwitchMode(true));}tabs=tabs.push(codex).push(gpt);
         if self.tab==Tab::Settings {tabs=tabs.push(self.btn("Back to chat").style(self.button_style(1)).on_press(Message::Tab(Tab::Chat)));}
-        else {tabs=tabs.push(self.nav("Chat",Tab::Chat)).push(self.nav("Changes",Tab::Changes));if self.settings.show_console{tabs=tabs.push(self.nav("Console",Tab::Terminal));}}
+        else if !self.settings.web_mode {tabs=tabs.push(self.nav("Chat",Tab::Chat)).push(self.nav("Changes",Tab::Changes));if self.settings.show_console{tabs=tabs.push(self.nav("Console",Tab::Terminal));}}
         let mut center=column![tabs.wrap()].spacing(self.settings.spacing).width(Length::Fill).height(Length::Fill);
         let quiet=matches!(self.status.as_str(),"Engine connected."|"Chat ready."|"Turn: completed"|"Project selected. Start or resume a chat."|"Start the local Codex engine.");
         if self.settings.show_status||!quiet {center=center.push(text(&self.status).size(12));}
@@ -822,6 +840,10 @@ impl Space {
             center=center.push(self.panel(column![text("Review requested file change").size(17),scrollable(text(&a.description).size(12)).height(Length::Fixed(150.0)),row![yes,self.btn("Decline").style(self.button_style(1)).on_press(Message::Approve(a.id.clone(),false))].spacing(8)].spacing(8),Length::Fill));
         }
         match self.tab{
+            Tab::Chat if self.settings.web_mode=>{
+                let body=column![text("ChatGPT").size(32),text("Open the official ChatGPT in your browser.").size(15),self.btn("Open ChatGPT").on_press(Message::OpenChatGPT),text("Browser sign-in is separate from CodeSpace Codex profiles. No web credentials are copied.").size(13)].spacing(14);
+                center=center.push(self.panel(container(body).center_x(Length::Fill).center_y(Length::Fill),Length::Fill).height(Length::Fill));
+            }
             Tab::Chat=>{
                 if self.transcript.is_empty(){
                     let mut start=column![text(if self.thread.is_some(){"What shall we build?"}else{"New conversation"}).size(29)].spacing(13);
