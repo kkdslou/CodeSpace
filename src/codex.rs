@@ -11,16 +11,21 @@ pub struct Session {
 }
 
 impl Session {
-    pub fn start(binary: String, home:Option<std::path::PathBuf>) -> Self {
+    pub fn start(binary: String, home:Option<std::path::PathBuf>, file_auth:bool) -> Self {
         let (tx, rx) = mpsc::sync_channel::<Value>(128);
         let (events, receiver) = mpsc::sync_channel(256);
         thread::spawn(move || {
             let mut command=Command::new(binary);
             command.args(["app-server","--listen","stdio://"]);
+            // Explicit independent runtime roots, rather than inherited credentials or state paths.
+            for (key,_) in std::env::vars_os(){let name=key.to_string_lossy();if name.starts_with("OPENAI_")||name.starts_with("CODEX_")||name.starts_with("CHATGPT_"){command.env_remove(&key);}}
             if let Some(home)=home{
-                command.env("CODEX_HOME",home).args(["-c","cli_auth_credentials_store=\"file\""]);
-                for key in ["OPENAI_API_KEY","CODEX_API_KEY","OPENAI_IDENTITY_TOKEN_FILE","CODEX_AUTH_JSON"]{command.env_remove(key);}
-            }
+                command.env("CODEX_HOME",&home).env("CODEX_SQLITE_HOME",&home);
+                let sqlite=serde_json::to_string(&home.to_string_lossy()).unwrap_or_default();
+                let log=serde_json::to_string(&home.join("log").to_string_lossy()).unwrap_or_default();
+                command.arg("-c").arg(format!("sqlite_home={sqlite}")).arg("-c").arg(format!("log_dir={log}"));
+                if file_auth{command.args(["-c","cli_auth_credentials_store=\"file\""]);}
+            }else{let _=events.send(Event::Closed("No isolated Codex home.".into()));return;}
             let result=command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn();
             let mut child = match result {
                 Ok(child) => child,

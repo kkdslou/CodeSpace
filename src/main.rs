@@ -161,7 +161,7 @@ impl Space {
         } else {false}
     }
     fn refresh_models(&mut self){
-        if !self.ready||self.pending.values().any(|(p,_)|*p==Pending::Models){return;}
+        if !self.ready||!self.account_verified||self.pending.values().any(|(p,_)|*p==Pending::Models){return;}
         self.model_pages.clear();self.model_default=None;self.model_cursor=None;self.model_page_count=0;
         self.model_refresh_at=Instant::now();
         self.rpc(Pending::Models,"model/list",json!({"limit":100,"includeHidden":false}));
@@ -169,8 +169,7 @@ impl Space {
     fn refresh(&mut self) {
         self.pending.retain(|_,(p,_)|*p!=Pending::Account);
         self.rpc(Pending::Account,"account/read",json!({"refreshToken":false}));
-        self.refresh_models();
-        self.rpc(Pending::Limits,"account/rateLimits/read",json!({}));
+
     }
     fn list(&mut self) {
         if !self.account_verified{return;}
@@ -182,10 +181,11 @@ impl Space {
         self.thread=None;self.turn=None;self.transcript_limit=self.settings.history_chunk;self.rename_draft.clear();self.transcript.clear();self.output.clear();self.diff.clear();
         self.approvals.clear();self.proposed.clear();self.streamed=false;self.busy=false;
     }
+    fn clear_account_context(&mut self){self.reset_chat();self.chats.clear();self.archived.clear();self.archive_cursor=None;self.archive_loaded=false;self.archive_append=false;self.plugins.clear();self.mcp_servers.clear();self.integration_status="Not loaded".into();self.quota_windows.clear();self.limits="Unavailable".into();self.models.clear();self.model_pages.clear();self.model_default=None;self.model_cursor=None;self.model_page_count=0;self.model=None;self.effort=None;self.workspace_write=false;self.prompt.clear();self.command.clear();self.search.clear();self.cwd=None;self.project.clear();self.pending.retain(|_,(p,_)|!matches!(p,Pending::List|Pending::Archived|Pending::Plugins|Pending::Mcp|Pending::Models|Pending::Limits));}
     fn disconnect(&mut self) {
-        self.account_verified=false;self.workspace_write=false;self.reset_chat();self.chats.clear();self.session=None;self.ready=false;self.pending.clear();self.auth_url=None;self.login_id=None;
+        self.account_verified=false;self.clear_account_context();self.session=None;self.ready=false;self.pending.clear();self.auth_url=None;self.login_id=None;
         self.busy=false;self.command_busy=false;self.turn=None;self.thread=None;self.approvals.clear();
-        self.account="Disconnected".into();self.email.clear();self.workspace_name.clear();self.quota_windows.clear();self.archived.clear();self.archive_cursor=None;self.archive_loaded=false;self.plugins.clear();self.mcp_servers.clear();self.integration_status="Not loaded".into();self.limits="Unavailable".into();self.models.clear();self.model=None;self.effort=None;
+        self.adding_account=false;self.account="Disconnected".into();self.email.clear();self.workspace_name.clear();self.quota_windows.clear();self.archived.clear();self.archive_cursor=None;self.archive_loaded=false;self.plugins.clear();self.mcp_servers.clear();self.integration_status="Not loaded".into();self.limits="Unavailable".into();self.models.clear();self.model=None;self.effort=None;
     }
     fn sandbox(&self)->Value {
         if self.workspace_write {
@@ -240,7 +240,7 @@ impl Space {
             Message::ArchiveCurrent if self.project_ready()&&!self.pending.values().any(|(p,_)|*p==Pending::ArchiveChat)=>{
                 if let Some(id)=self.thread.clone(){self.rpc(Pending::ArchiveChat,"thread/archive",json!({"threadId":id}));}
             }
-            Message::RestoreChat(id) if self.ready&&!self.busy&&!self.command_busy&&!self.chat_mutation_pending()=>{
+            Message::RestoreChat(id) if self.ready&&self.account_verified&&!self.busy&&!self.command_busy&&!self.chat_mutation_pending()=>{
                 if self.archived.iter().any(|t|t.id==id){self.rpc(Pending::RestoreChat,"thread/unarchive",json!({"threadId":id}));}
             }
             Message::RenameDraft(v)=>self.rename_draft=v,
@@ -267,11 +267,6 @@ impl Space {
             Message::AccountsDiscovered(results)=>{
                 self.discovering_accounts=false;
                 for (i,result) in results{if i<profiles::COUNT&&i!=self.settings.active_profile{if let Ok(identity)=result{self.settings.identities[i]=identity;}}}
-                // Keep the currently verified account when discovery finds the same login in another slot.
-                let active=self.settings.active_profile;
-                let mut order=vec![active];order.extend((0..profiles::COUNT).filter(|i|*i!=active));
-                let mut seen:Vec<profiles::Identity>=vec![];
-                for i in order{if let Some(id)=self.settings.identities[i].clone(){if seen.iter().any(|other|id.same_user(other)){self.settings.identities[i]=None;}else{seen.push(id);}}}
                 self.save();
             }
             Message::AddAccount if self.switch_allowed()&&self.prompt.trim().is_empty()&&!self.settings.web_mode=>{
@@ -292,9 +287,9 @@ impl Space {
                 self.adding_account=false;self.settings.switch_profile(index);self.project=if self.settings.restore_project{self.settings.recent.first().cloned().unwrap_or_default()}else{String::new()};self.save();self.status="Connecting to selected account…".into();
                 if !self.settings.web_mode{return Task::done(Message::Connect);}
             }
-            Message::SwitchMode(web) if self.switch_allowed()&&self.prompt.trim().is_empty()=>{if self.settings.web_mode!=web{self.disconnect();self.prompt.clear();self.command.clear();self.settings.web_mode=web;self.tab=Tab::Chat;self.compact_drawer=false;self.save();self.status=if web{"ChatGPT opens in your browser.".into()}else{"Connecting to Codex…".into()};if !web{return Task::batch([Task::done(Message::Connect),Task::done(Message::DiscoverAccounts)]);}}}
+            Message::SwitchMode(web) if self.switch_allowed()&&self.prompt.trim().is_empty()=>{if self.settings.web_mode!=web{self.disconnect();self.prompt.clear();self.command.clear();self.settings.web_mode=web;self.tab=Tab::Chat;self.compact_drawer=false;self.save();self.status=if web{"ChatGPT opens in your browser.".into()}else{"Connecting to Codex…".into()};if !web{self.project=if self.settings.restore_project{self.settings.recent.first().cloned().unwrap_or_default()}else{String::new()};return Task::done(Message::Connect);}}}
             Message::OpenChatGPT=>open_external("https://chatgpt.com/",&mut self.status),
-            Message::Startup=>{let mut tasks=vec![];if self.settings.auto_check_updates{tasks.push(Task::done(Message::CheckUpdates));}if self.settings.auto_connect&&!self.settings.web_mode{tasks.push(Task::done(Message::Connect));}if self.settings.auto_connect&&!self.settings.web_mode{tasks.push(Task::done(Message::DiscoverAccounts));}if self.settings.photo&&!self.settings.low_power{tasks.push(self.render_photo());}return Task::batch(tasks);}
+            Message::Startup=>{let mut tasks=vec![];if self.settings.auto_check_updates{tasks.push(Task::done(Message::CheckUpdates));}if self.settings.auto_connect&&!self.settings.web_mode{tasks.push(Task::done(Message::Connect));}if self.settings.photo&&!self.settings.low_power{tasks.push(self.render_photo());}return Task::batch(tasks);}
             Message::ButtonRadius(v)=>{self.settings.button_radius=v;self.dirty=Some(Instant::now());}
             Message::InputRadius(v)=>{self.settings.input_radius=v;self.dirty=Some(Instant::now());}
             Message::SidebarWidth(v)=>{self.settings.sidebar_width=v;self.dirty=Some(Instant::now());}
@@ -351,11 +346,11 @@ impl Space {
             Message::Recent(v)=>self.project=v,
             Message::Connect if self.session.is_none()&&!self.settings.web_mode=>{
                 let home=match profiles::home(self.settings.active_profile){Ok(h)=>h,Err(e)=>{self.status=format!("Cannot prepare profile: {e}");return Task::none();}};
-                self.session=Some(codex::Session::start(self.settings.binary.clone(),home));
+                self.session=Some(codex::Session::start(self.settings.binary.clone(),home,self.settings.active_profile!=0));
                 self.status="Connecting…".into();
-                self.rpc(Pending::Init,"initialize",json!({"clientInfo":{"name":"codespace","title":"CodeSpace","version":"0.15.0"}}));
+                self.rpc(Pending::Init,"initialize",json!({"clientInfo":{"name":"codespace","title":"CodeSpace","version":"0.16.0"}}));
             }
-            Message::Disconnect=>{self.disconnect();self.status="Disconnected.".into();}
+            Message::Disconnect if self.switch_allowed()=>{self.disconnect();self.project=if self.settings.restore_project{self.settings.recent.first().cloned().unwrap_or_default()}else{String::new()};self.status="Disconnected.".into();}
             Message::Refresh if self.ready && !self.busy=>{self.refresh();self.list();}
             Message::Login if self.ready && !self.account_verified && !self.discovering_accounts && !self.busy && !self.command_busy && self.login_id.is_none() && !self.pending.values().any(|(p,_)|*p==Pending::Login)=>{
                 self.rpc(Pending::Login,"account/login/start",json!({"type":"chatgpt"}));
@@ -420,7 +415,7 @@ impl Space {
             Message::Approve(id,accept)=>{
                 if let Some(a)=self.approvals.front() {
                     if a.id==id {
-                        let allowed=accept && a.allow && self.workspace_write;
+                        let allowed=accept && self.account_verified && a.allow && self.workspace_write;
                         if self.send_raw(codex::decision(id,allowed)) {self.approvals.pop_front();}
                     }
                 }
@@ -495,13 +490,17 @@ impl Space {
                 let idx=self.settings.active_profile;
                 let duplicate=identity.as_ref().is_some_and(|id|self.settings.identities.iter().enumerate().any(|(i,old)|i!=idx&&old.as_ref().is_some_and(|other|id.same_user(other))));
                 let changed=self.settings.identities[idx].as_ref().zip(identity.as_ref()).is_some_and(|(old,new)|!old.same_user(new));
-                if changed||a.is_null()||duplicate{self.reset_chat();self.chats.clear();self.workspace_write=false;self.pending.retain(|_,(p,_)|!matches!(p,Pending::List|Pending::Archived|Pending::Plugins|Pending::Mcp));self.archived.clear();self.plugins.clear();self.mcp_servers.clear();}
-                self.account_verified=a.is_object()&&!duplicate;
-                self.settings.identities[idx]=if duplicate{None}else{identity};
+                if changed||a.is_null()||duplicate{
+                    self.clear_account_context();
+                    if changed||a.is_null(){self.settings.clear_active_preferences();}
+                }
+                self.account_verified=identity.is_some()&&!duplicate;
+                if !duplicate{self.settings.identities[idx]=identity;}
+                else{self.settings.identities[idx]=None;}
                 self.save();
                 if duplicate{self.status="This account is already added. Sign out here and use a different account.".into();self.adding_account=false;return;}
                 if self.account_verified{
-                    self.adding_account=false;self.status="Account connected.".into();
+                    self.adding_account=false;self.status="Account connected.".into();self.refresh_models();self.rpc(Pending::Limits,"account/rateLimits/read",json!({}));
                     if self.cwd.is_some(){self.list();}else if !self.project.is_empty(){let _=self.update(Message::UseProject);}
                 }else if self.adding_account&&!self.discovering_accounts{
                     self.adding_account=false;let _=self.update(Message::Login);
@@ -510,11 +509,11 @@ impl Space {
             Pending::Login=>{
                 let url=field(r,"authUrl");
                 self.login_id=r["loginId"].as_str().map(str::to_owned);
-                if codex::valid_login_url(url) {self.auth_url=Some(url.to_owned());self.status="Open the official sign-in page.".into();}
+                if codex::valid_login_url(url) {self.auth_url=Some(url.to_owned());self.status="Open the official sign-in page and choose the intended account.".into();}
                 else {self.status="No trusted browser URL returned.".into();}
             }
             Pending::CancelLogin=>{self.adding_account=false;self.login_id=None;self.auth_url=None;}
-            Pending::Logout=>{self.account_verified=false;self.adding_account=false;self.settings.identities[self.settings.active_profile]=None;self.save();self.email.clear();self.workspace_name.clear();self.quota_windows.clear();self.archived.clear();self.archive_cursor=None;self.archive_loaded=false;self.plugins.clear();self.mcp_servers.clear();self.reset_chat();self.chats.clear();self.pending.retain(|_,(p,_)| !matches!(p,Pending::List|Pending::Archived|Pending::Plugins|Pending::Mcp|Pending::Account|Pending::Limits|Pending::Models));self.auth_url=None;self.login_id=None;self.models.clear();self.model=None;self.effort=None;self.refresh();}
+            Pending::Logout=>{self.account_verified=false;self.adding_account=false;self.clear_account_context();self.settings.clear_active_preferences();self.settings.identities[self.settings.active_profile]=None;self.save();self.email.clear();self.workspace_name.clear();self.quota_windows.clear();self.archived.clear();self.archive_cursor=None;self.archive_loaded=false;self.plugins.clear();self.mcp_servers.clear();self.reset_chat();self.chats.clear();self.pending.retain(|_,(p,_)| !matches!(p,Pending::List|Pending::Archived|Pending::Plugins|Pending::Mcp|Pending::Account|Pending::Limits|Pending::Models));self.auth_url=None;self.login_id=None;self.models.clear();self.model=None;self.effort=None;self.refresh();}
             Pending::Models=>{
                 if let Some(items)=r["data"].as_array(){for m in items{
                     let Some(id)=m["model"].as_str().or_else(||m["id"].as_str())else{continue;};
@@ -626,8 +625,8 @@ impl Space {
                 self.status=if p["success"].as_bool()==Some(true) {"Signed in.".into()} else {"Sign-in did not complete.".into()};
                 self.refresh();return;
             }
-            "account/updated"=>{self.account_verified=false;self.refresh();return;}
-            "account/rateLimits/updated"=>{self.show_limits(&p["rateLimits"]);return;}
+            "account/updated"=>{self.account_verified=false;self.workspace_write=false;self.quota_windows.clear();self.limits="Checking account…".into();self.pending.retain(|_,(p,_)|!matches!(p,Pending::Models|Pending::Limits));self.refresh();return;}
+            "account/rateLimits/updated"=>{if self.account_verified{self.show_limits(&p["rateLimits"]);}return;}
             "serverRequest/resolved"=>{
                 self.approvals.retain(|a|a.id!=p["requestId"]);return;
             }
@@ -886,9 +885,9 @@ impl Space {
         let mut choose=self.btn("…").style(self.button_style(1)).padding(10);
         if !self.picker_busy&&!self.busy&&!self.command_busy{choose=choose.on_press(Message::Pick(true));}
         let mut use_project=self.btn("Open project").width(Length::Fill).style(self.button_style(1));
-        if self.ready&&!self.busy&&!self.command_busy{use_project=use_project.on_press(Message::UseProject);}
+        if self.ready&&self.account_verified&&!self.busy&&!self.command_busy{use_project=use_project.on_press(Message::UseProject);}
         let mut new_chat=self.btn("+  New chat").padding(12).width(Length::Fill);if self.project_ready(){new_chat=new_chat.on_press(Message::NewChat);}
-        let mut sidebar=column![text("CodeSpace").size(28).color(appearance::accent(&self.settings.accent)),self.profile_picker(),
+        let mut sidebar=column![text("CodeSpace").size(28).color(appearance::accent(&self.settings.accent)),
             new_chat,
             row![self.input("Project folder",&self.project).padding(10).on_input(Message::Project).width(Length::Fill),choose].spacing(5),use_project].spacing(10);
         if !self.settings.recent.is_empty(){sidebar=sidebar.push(self.pick(self.settings.recent.clone(),None::<String>,Message::Recent).placeholder("Recent projects").width(Length::Fill));}
@@ -902,7 +901,7 @@ impl Space {
             if self.project_ready(){b=b.on_press(Message::SelectChat(c.clone()));}chats=chats.push(b);
         }
         sidebar=sidebar.push(scrollable(chats).height(Length::Fill))
-            .push(row![self.btn(text(if self.ready{"Account"}else{"Connect"}).size(13)).style(self.button_style(2)).width(Length::Fill).on_press(Message::Section(Section::Account)),self.btn("Settings").style(self.button_style(1)).on_press(Message::Section(Section::Appearance))].spacing(6));
+            .push(row![self.btn(text(self.settings.identities[self.settings.active_profile].as_ref().map(|a|a.label(self.settings.show_email)).unwrap_or_else(||"Sign in".into())).size(13)).style(self.button_style(2)).width(Length::Fill).on_press(Message::Section(Section::Account)),self.btn("Settings").style(self.button_style(1)).on_press(Message::Section(Section::Appearance))].spacing(6));
         let compact=self.compact();
         let sidebar=self.panel(sidebar,if compact{Length::Fill}else{Length::Fixed(self.settings.sidebar_width)}).height(Length::Fill);
         let mut tabs=row![self.btn("☰").style(self.button_style(2)).on_press(Message::ToggleSidebar)].spacing(6);

@@ -29,7 +29,7 @@ pub fn existing(index:usize)->bool{
 // Read account metadata only through the official app-server; do not inspect auth.json.
 pub fn probe(binary:String,index:usize)->Result<Option<Identity>,String>{
     let home=home(index).map_err(|e|e.to_string())?;
-    let s=crate::codex::Session::start(binary,home);
+    let s=crate::codex::Session::start(binary,home,index!=0);
     s.send(crate::codex::request(1,"initialize",serde_json::json!({"clientInfo":{"name":"codespace","title":"CodeSpace","version":env!("CARGO_PKG_VERSION")}})))?;
     let end=std::time::Instant::now()+std::time::Duration::from_secs(12);
     loop{
@@ -51,22 +51,37 @@ pub fn probe(binary:String,index:usize)->Result<Option<Identity>,String>{
         }
     }
 }
-// Profile 1 deliberately preserves the pre-existing Codex home. Additional
-// profiles have independent directories and use Codex's file credential store.
+// Profile 1 retains the usual existing CLI home; other profiles never use it.
+// Do not inherit CODEX_HOME or database overrides from the parent environment.
+fn private_directory(path:&std::path::Path)->io::Result<()>{
+    match fs::create_dir(path){Ok(())=>{},Err(e) if e.kind()==io::ErrorKind::AlreadyExists=>{},Err(e)=>return Err(e)}
+    let meta=fs::symlink_metadata(path)?;
+    if !meta.is_dir()||meta.uid()!=unsafe{libc::geteuid()}{return Err(io::Error::new(io::ErrorKind::PermissionDenied,"Profile directory is not an owned regular directory"));}
+    fs::set_permissions(path,fs::Permissions::from_mode(0o700))
+}
 pub fn home(index:usize)->io::Result<Option<PathBuf>>{
-    if index==0{return Ok(None);}
     if index>=COUNT{return Err(io::Error::new(io::ErrorKind::InvalidInput,"Invalid profile"));}
     let root=crate::settings::file().and_then(|p|p.parent().map(|p|p.to_path_buf())).ok_or_else(||io::Error::new(io::ErrorKind::NotFound,"No config home"))?;
-    let dir=root.join("profiles").join(format!("profile-{}",index+1));
-    for path in [root.clone(),root.join("profiles"),dir.clone()]{
-        match fs::create_dir(&path){Ok(())=>{},Err(e) if e.kind()==io::ErrorKind::AlreadyExists=>{},Err(e) if e.kind()==io::ErrorKind::NotFound=>{fs::create_dir_all(path.parent().ok_or(io::ErrorKind::InvalidInput)?)?;fs::create_dir(&path)?;},Err(e)=>return Err(e)}
-        let meta=fs::symlink_metadata(&path)?;
-        if !meta.is_dir()||meta.uid()!=unsafe{libc::geteuid()}{return Err(io::Error::new(io::ErrorKind::PermissionDenied,"Profile directory is not private"));}
-        fs::set_permissions(&path,fs::Permissions::from_mode(0o700))?;
+    let primary=std::env::var_os("HOME").map(PathBuf::from).filter(|p|p.is_absolute()).ok_or_else(||io::Error::new(io::ErrorKind::NotFound,"No home directory"))?.join(".codex");
+    fs::create_dir_all(root.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
+    private_directory(&root)?;private_directory(&root.join("profiles"))?;
+    let path=if index==0{primary.clone()}else{root.join("profiles").join(format!("profile-{}",index+1))};
+    private_directory(&path)?;
+    let path=fs::canonicalize(&path)?;
+    for other in [primary,root.join("profiles/profile-2"),root.join("profiles/profile-3")]{
+        if let Ok(resolved)=fs::canonicalize(&other){if resolved!=path&&(resolved.starts_with(&path)||path.starts_with(&resolved)){return Err(io::Error::new(io::ErrorKind::InvalidInput,"Overlapping account storage directories"));}}
     }
-    Ok(Some(dir))
+    // A symlink at any other slot must never redirect it to this account.
+    if index!=0{
+        let canonical_primary=std::env::var_os("HOME").map(PathBuf::from).and_then(|p|fs::canonicalize(p.join(".codex")).ok());
+        if canonical_primary.as_ref()==Some(&path){return Err(io::Error::new(io::ErrorKind::InvalidInput,"Account storage aliases the primary home"));}
+    }
+    for i in 1..COUNT{
+        if i!=index&&fs::canonicalize(root.join("profiles").join(format!("profile-{}",i+1))).ok().as_ref()==Some(&path){return Err(io::Error::new(io::ErrorKind::InvalidInput,"Account storage aliases another slot"));}
+    }
+    Ok(Some(path))
 }
-#[cfg(test)]mod tests{use super::*;#[test]fn primary_keeps_existing_home(){assert!(home(0).unwrap().is_none());assert!(home(3).is_err());}}
+#[cfg(test)]mod tests{use super::*;#[test]fn invalid_profile(){assert!(home(COUNT).is_err());}}
 
 #[cfg(test)]mod identity_tests{
     use super::*;use serde_json::json;

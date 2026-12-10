@@ -81,6 +81,10 @@ impl Settings {
         crate::storage::write_private(&p,&bytes)
     }
 
+    pub fn clear_active_preferences(&mut self){
+        self.recent.clear();self.model_id=None;self.effort=None;
+        self.profile_prefs[self.active_profile]=ProfilePrefs::default();
+    }
     pub fn switch_profile(&mut self,index:usize){
         if index>=3||index==self.active_profile{return;}
         self.profile_prefs[self.active_profile]=ProfilePrefs{recent:std::mem::take(&mut self.recent),model_id:self.model_id.take(),effort:self.effort.take()};
@@ -97,3 +101,5 @@ impl Settings {
 }
 
 #[cfg(test)]mod tests{use super::*;#[test]fn profiles_keep_preferences_separate(){let mut s=Settings::default();s.recent.push("one".into());s.model_id=Some("model-a".into());s.switch_profile(1);assert!(s.recent.is_empty());assert!(s.model_id.is_none());s.recent.push("two".into());s.switch_profile(0);assert_eq!(s.recent,vec!["one"]);assert_eq!(s.model_id.as_deref(),Some("model-a"));s.switch_profile(1);assert_eq!(s.recent,vec!["two"]);}}
+
+#[cfg(test)]mod isolation_tests{use super::*;#[test]fn clearing_selected_slot_does_not_touch_other(){let mut s=Settings::default();s.recent.push("old".into());s.switch_profile(1);s.recent.push("other".into());s.switch_profile(0);s.clear_active_preferences();assert!(s.recent.is_empty());s.switch_profile(1);assert_eq!(s.recent,vec!["other"]);}}
