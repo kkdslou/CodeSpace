@@ -2,17 +2,29 @@ use iced::{Color, Theme, theme::Palette, widget::image::Handle};
 use std::{fs, io::{Cursor, Write}, path::{Path, PathBuf}, process::Command, os::unix::fs::OpenOptionsExt};
 use image::io::Reader;
 
+pub fn hex(s:&str)->Option<Color>{
+    let s=s.strip_prefix('#')?;
+    if s.len()!=6||!s.bytes().all(|b|b.is_ascii_hexdigit()){return None;}
+    let n=u32::from_str_radix(s,16).ok()?;
+    Some(Color::from_rgb8((n>>16) as u8,(n>>8) as u8,n as u8))
+}
+pub fn dark(name:&str)->bool{
+    let c=base(name);
+    0.2126*c.r+0.7152*c.g+0.0722*c.b<0.48
+}
 pub fn accent(name:&str)->Color {
+    if let Some(c)=hex(name){return c;}
     match name {"Blue"=>Color::from_rgb8(37,99,235),"Purple"=>Color::from_rgb8(124,58,237),
         "Green"=>Color::from_rgb8(5,122,85),"Orange"=>Color::from_rgb8(194,87,12),
         "Silver"=>Color::from_rgb8(82,87,98),_=>Color::from_rgb8(204,35,53)}
 }
 pub fn base(name:&str)->Color {
+    if let Some(c)=hex(name){return c;}
     match name {"Mist"=>Color::from_rgb8(233,237,243),"Ivory"=>Color::from_rgb8(249,244,235),
         "Graphite"=>Color::from_rgb8(27,30,36),_=>Color::from_rgb8(248,249,251)}
 }
 pub fn theme(s:&crate::settings::Settings)->Theme {
-    let dark=s.background=="Graphite";
+    let dark=dark(&s.background);
     Theme::custom("CodeSpace".into(),Palette{background:base(&s.background),text:if dark {Color::from_rgb8(241,243,248)}else{Color::from_rgb8(29,33,41)},
         primary:accent(&s.accent),success:Color::from_rgb8(5,122,85),danger:Color::from_rgb8(190,32,45)})
 }
@@ -66,5 +78,6 @@ pub fn choose(folder:bool)->Result<Option<String>,String>{
 mod tests{
     use super::*;
     #[test]fn red_is_default(){assert_eq!(accent("Red"),accent("unknown"));}
+    #[test]fn hex_validation(){assert!(hex("#FF0010").is_some());assert!(hex("#xyzxyz").is_none());assert!(hex("123456").is_none());assert!(dark("#000000"));assert!(!dark("#FFFFFF"));}
     #[test]fn invalid_image_rejected(){assert!(decode(Path::new("/nonexistent/codespace-image")).is_err());}
 }

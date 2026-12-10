@@ -46,8 +46,8 @@ jobs:
           compression-level: 0
           if-no-files-found: error
           path: |
-            CodeSpace-0.7.0-x86_64.AppImage
-            CodeSpace-0.7.0-x86_64.AppImage.sha256
+            CodeSpace-0.8.0-x86_64.AppImage
+            CodeSpace-0.8.0-x86_64.AppImage.sha256
 
   publish:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
@@ -66,5 +66,5 @@ jobs:
       - name: Publish preview
         run: |
           cd release
-          sha256sum -c CodeSpace-0.7.0-x86_64.AppImage.sha256
-          gh release create v0.7.0 --target "${{ github.sha }}" --title "CodeSpace 0.7.0 — Appearance preview" --prerelease --notes "White/red redesign, local wallpapers, settings and update discovery. Linux x86_64; desktop testing required." CodeSpace-0.7.0-x86_64.AppImage CodeSpace-0.7.0-x86_64.AppImage.sha256
+          sha256sum -c CodeSpace-0.8.0-x86_64.AppImage.sha256
+          gh release create v0.8.0 --target "${{ github.sha }}" --title "CodeSpace 0.8.0 — Refined interface preview" --prerelease --notes "Rounded controls, clean navigation and expanded persistent customization. Linux x86_64; desktop testing required." CodeSpace-0.8.0-x86_64.AppImage CodeSpace-0.8.0-x86_64.AppImage.sha256
