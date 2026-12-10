@@ -112,3 +112,5 @@ Paste via Ctrl+V or the Paste button, including a fallback to installed wl-paste
 ## Chat layout and plugin controls (0.24.0)
 
 Messages are rendered from structured Codex items. User messages appear on the right, Codex on the left; each has Copy. Open/send jumps to the newest message. Toolbar +/- and percentage reset provide 50–200% UI zoom. Plugin catalog uses official RPCs with explicit confirmation, honors server availability and installation-interstitial requirements, and supports install/uninstall and user-config enable/disable for supported IDs. External auth/custom marketplaces are not automated. Permission requests are shown; scoped file-change approvals are grantable, command escalation and extra network/filesystem grants remain blocked. Desktop and authenticated catalog operations require testing.
+
+Permission review can grant explicit project-scoped filesystem paths for the current turn, with canonical path checks and no network/session-wide grants. File change approvals are revalidated on confirmation; paths escaping the selected project or targeting protected metadata remain denied.

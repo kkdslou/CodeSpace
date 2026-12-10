@@ -48,3 +48,45 @@ impl Plugin{
 #[test]fn streaming_and_history_keep_roles(){let mut c=Conversation::default();c.put("pending-1".into(),true,"Hello\nCodex\nworld".into());c.item(&json!({"type":"userMessage","id":"u","content":[{"text":"Hello\nCodex\nworld"}]}));c.delta("a","Hi");c.delta("a"," there");c.item(&json!({"type":"agentMessage","id":"a","text":"Hi there"}));assert_eq!(c.items.len(),2);assert!(c.items[0].user);assert!(!c.items[1].user);assert_eq!(c.items[1].text,"Hi there");}
 #[test]fn catalog_respects_policy(){let p=Plugin::parse(&json!({"marketplaces":[{"name":"official","plugins":[{"id":"test@official","name":"test","installed":false,"source":{"type":"remote"},"availability":"DISABLED_BY_ADMIN","installPolicy":"AVAILABLE"}]}]}));assert!(!p[0].installable);}
 }
+
+pub fn scoped_path(path:&str,roots:&[String],cwd:Option<&str>)->bool{
+    use std::path::{Path,Component};
+    let p=Path::new(path);
+    if path.is_empty()||path.len()>4096||path.chars().any(char::is_control)||p.components().any(|c|matches!(c,Component::ParentDir)){return false;}
+    let full=if p.is_absolute(){p.to_path_buf()}else{let Some(cwd)=cwd else{return false;};Path::new(cwd).join(p)};
+    if full.components().any(|c|matches!(c,Component::Normal(n) if n==".git"||n==".codex"||n==".ssh"||n==".gnupg")){return false;}
+    // Inspect the nearest existing ancestor, including symlinks, before approving a new file.
+    let mut existing=full.as_path();
+    loop{match std::fs::symlink_metadata(existing){Ok(_)=>break,Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{let Some(parent)=existing.parent()else{return false;};existing=parent;},Err(_)=>return false;}}
+    let Ok(resolved)=std::fs::canonicalize(existing)else{return false;};
+    if resolved!=existing{return false;}
+    roots.iter().any(|r|full.starts_with(r)&&resolved.starts_with(r)&&crate::projects::directory(r).as_deref()==Ok(r.as_str()))
+}
+pub fn scoped_changes(preview:&str,roots:&[String],cwd:Option<&str>)->bool{
+    let Ok(v)=serde_json::from_str::<Value>(preview)else{return false;};
+    let Some(changes)=v.as_array()else{return false;};
+    !changes.is_empty()&&changes.iter().all(|c|{
+        let Some(path)=c["path"].as_str()else{return false;};
+        let kind=c["kind"]["type"].as_str();
+        scoped_path(path,roots,cwd)&&matches!(kind,Some("add"|"update"|"delete"))&&
+        (c["kind"]["move_path"].is_null()||c["kind"]["move_path"].as_str().is_some_and(|p|scoped_path(p,roots,cwd)))&&
+        (c["kind"]["movePath"].is_null()||c["kind"]["movePath"].as_str().is_some_and(|p|scoped_path(p,roots,cwd)))
+    })
+}
+pub fn scoped_grant(v:&Value,roots:&[String])->Option<Value>{
+    if !crate::projects::write_safe(roots)||!v["network"].is_null(){return None;}
+    let object=v.as_object()?;
+    if object.keys().any(|k|!matches!(k.as_str(),"network"|"fileSystem")){return None;}
+    let fs=v["fileSystem"].as_object()?;
+    if fs.keys().any(|k|!matches!(k.as_str(),"read"|"write"|"entries"|"globScanMaxDepth"))||!v["fileSystem"]["globScanMaxDepth"].is_null(){return None;}
+    let valid=|p:&Value|p.as_str().is_some_and(|s|std::path::Path::new(s).is_absolute()&&scoped_path(s,roots,None));
+    let mut count=0usize;
+    for key in ["read","write"]{if !v["fileSystem"][key].is_null(){let a=v["fileSystem"][key].as_array()?;if !a.iter().all(&valid){return None;}count+=a.len();}}
+    if !v["fileSystem"]["entries"].is_null(){let a=v["fileSystem"]["entries"].as_array()?;for e in a{
+        if !matches!(e["access"].as_str(),Some("read"|"write"))||e["path"]["type"].as_str()!=Some("path")||!valid(&e["path"]["path"]){return None;}
+    }count+=a.len();}
+    if count==0||count>32{return None;}Some(json!({"fileSystem":v["fileSystem"]}))
+}
+#[cfg(test)]mod scope_tests{use super::*;
+#[test]fn refuses_parent_and_external_paths(){let dir=tempfile::tempdir().unwrap();let root=dir.path().to_string_lossy().into_owned();let roots=vec![root.clone()];assert!(scoped_path("new.rs",&roots,Some(&root)));assert!(!scoped_path("../escape",&roots,Some(&root)));assert!(!scoped_path("/etc/passwd",&roots,Some(&root)));assert!(!scoped_path(".git/config",&roots,Some(&root)));std::os::unix::fs::symlink("/etc",dir.path().join("escape")).unwrap();assert!(!scoped_path("escape/passwd",&roots,Some(&root)));}
+}

@@ -94,7 +94,7 @@ enum ContextTarget{Chat(String),Project(String)}
 #[derive(Debug,Clone,Copy,PartialEq,Eq)]
 enum ContextStage{Menu,Rename,Delete}
 struct ContextMenu{target:ContextTarget,stage:ContextStage,draft:String}
-struct Approval { id:Value, description:String, allow:bool, permission:bool }
+struct Approval { id:Value, description:String, allow:bool, permission:bool, grant:Option<Value>, preview:String }
 #[derive(Debug,Clone)]enum PluginAction{Install(String),Uninstall(String),Toggle(String,bool)}
 struct Space {
     context:Option<ContextMenu>,mutation_target:Option<String>,
@@ -616,8 +616,11 @@ impl Space {
             Message::Approve(id,accept)=>{
                 if let Some(a)=self.approvals.front() {
                     if a.id==id {
-                        let allowed=accept && self.account_verified && a.allow && self.workspace_write;
-                        let reply=if a.permission{json!({"id":id,"result":{"permissions":{},"scope":"turn"}})}else{codex::decision(id,allowed)};if self.send_raw(reply) {self.approvals.pop_front();}
+                        let allowed=accept && self.account_verified && a.allow && self.workspace_write&&projects::write_safe(&self.roots);
+                        let reply=if a.permission{
+                            let grant=if allowed{a.grant.as_ref().and_then(|g|chat_ui::scoped_grant(g,&self.roots)).unwrap_or_else(||json!({}))}else{json!({})};
+                            json!({"id":id,"result":{"permissions":grant,"scope":"turn"}})
+                        }else{codex::decision(id,allowed&&chat_ui::scoped_changes(&a.preview,&self.roots,self.cwd.as_deref()))};if self.send_raw(reply) {self.approvals.pop_front();}
                     }
                 }
             }
@@ -861,16 +864,18 @@ impl Space {
                 let allow=same && self.account_verified && self.workspace_write && projects::write_safe(&self.roots) && !preview.is_empty() && preview.len()<=12_000
                     && p["networkApprovalContext"].is_null() && p["grantRoot"].is_null()
                     && p["proposedExecpolicyAmendment"].is_null() && p["proposedNetworkPolicyAmendments"].is_null()
-                    && method.contains("fileChange");
+                    && method.contains("fileChange")&&chat_ui::scoped_changes(preview,&self.roots,self.cwd.as_deref());
                 if !same||!self.account_verified||self.approvals.len()>=8 {self.send_raw(codex::decision(id,false));return;}
-                if !allow{let description=format!("{}\n{}\n{}\n\nThis request cannot be granted within the selected workspace. Decline to continue.",method,field(p,"reason"),preview.chars().take(12000).collect::<String>());self.approvals.push_back(Approval{id,description,allow:false,permission:false});return;}
-                self.approvals.push_back(Approval{id,description:format!("{}\n{}\n{}",method,field(p,"reason"),preview),allow,permission:false});
+                if !allow{let description=format!("{}\n{}\n{}\n\nThis request cannot be granted within the selected workspace. Decline to continue.",method,field(p,"reason"),preview.chars().take(12000).collect::<String>());self.approvals.push_back(Approval{id,description,allow:false,permission:false,grant:None,preview:String::new()});return;}
+                self.approvals.push_back(Approval{id,description:format!("{}\n{}\n{}",method,field(p,"reason"),preview),allow,permission:false,grant:None,preview:preview.to_owned()});
             }
             "item/permissions/requestApproval"=>{
                 let same=self.account_verified&&self.thread.is_some()&&p["threadId"].as_str()==self.thread.as_deref()&&self.turn.is_some()&&p["turnId"].as_str()==self.turn.as_deref();
                 let requested=p["permissions"].to_string();
                 if !same||self.approvals.len()>=8{self.send_raw(json!({"id":id,"result":{"permissions":{},"scope":"turn"}}));return;}
-                self.approvals.push_back(Approval{id,description:format!("Additional permissions requested\n{}\n{}\n\nExtra access is restricted. Choose a scoped project and enable workspace changes instead.",field(p,"reason"),requested.chars().take(12000).collect::<String>()),allow:false,permission:true});
+                let grant=if self.workspace_write&&requested.len()<=12000{chat_ui::scoped_grant(&p["permissions"],&self.roots)}else{None};
+                let allow=grant.is_some();
+                self.approvals.push_back(Approval{id,description:format!("Additional permissions requested\n{}\n{}\n\n{}",field(p,"reason"),requested.chars().take(12000).collect::<String>(),if allow{"Grant for this turn only, inside the selected project."}else{"Extra access is outside the permitted project scope."}),allow,permission:true,grant,preview:String::new()});
             }
             _=>{self.send_raw(codex::deny_unknown(id));}
         }
