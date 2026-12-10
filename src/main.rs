@@ -913,8 +913,8 @@ impl Space {
             "item/commandExecution/requestApproval"|"item/fileChange/requestApproval"=>{
                 let same=p["threadId"].as_str()==self.thread.as_deref() && self.thread.is_some() && p["turnId"].as_str()==self.turn.as_deref() && self.turn.is_some();
                 let command=field(p,"command");
-                let proposed=self.proposed.get(field(p,"itemId")).map(String::as_str).unwrap_or("");
-                let preview=if method.contains("commandExecution") {command} else {proposed};
+                let proposed=self.proposed.get(field(p,"itemId")).cloned().unwrap_or_default();
+                let preview=if method.contains("commandExecution") {command} else {proposed.as_str()};
                 // Refuse network requests, filesystem grants, unknown commands and other threads.
                 // Sandbox escalation is never approved automatically or from a truncated preview.
                 let allow=same && self.account_verified && self.workspace_write && projects::write_safe(&self.roots) && !preview.is_empty() && preview.len()<=12_000
