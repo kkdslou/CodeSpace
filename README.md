@@ -126,3 +126,7 @@ Activity is derived from actual app-server item and plan notifications: commands
 ## Activity details scrolling (0.27.0)
 
 The activity list is chronological, with the newest entries at the bottom. Opening Details or returning to Chat with Details expanded requests scrolling to the bottom. New activity follows the bottom unless the user scrolls up; Latest resumes following. Chat and activity scrolling are independent. Desktop verification is still required.
+
+## Development mode (0.28.0)
+
+After selecting a scoped project and enabling workspace writes, the user can explicitly enable Development mode for the current chat. This keeps sandboxed network access available across turns until disabled or the chat/project/account changes. External command escalation requests are declined automatically in this mode (not approved); other supported scoped approvals remain explicit. Blocked actions in normal mode offer Continue without escalation rather than a disabled approval button. New and resumed project threads receive instructions to use supported in-workspace managed commands, local caches, incremental builds and checkpoints instead of detached system services. Timed-out metadata requests no longer disconnect active work. System package installation and system configuration remain separately user-controlled; builds requiring access beyond the workspace may still need user assistance. Tests exercise consent and denial with mock RPCs, not real Gecko compilation.
