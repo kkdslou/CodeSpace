@@ -96,3 +96,7 @@ AppImage packaging derives its output name and smoke-test version from Cargo.tom
 ## Codex-only mode (0.20.0)
 
 The separate GPT integration is no longer compiled or displayed. Existing GPT history files are not deleted. General chat uses the official Codex engine with a private empty working directory per slot, read-only sandbox and no automatic workspace write permission. The first message starts a thread and sends the prompt after the engine returns a thread ID. Named projects are stored separately for each account; add multiple folders, create a subfolder, edit a project, or remove its list entry without deleting files. The first folder is the working directory and selected roots are used for explicitly enabled workspace writes, without network access. Whole disks and broad or protected directories are intended for read-only work. This is not an OS-level isolation guarantee. The previous recent folders remain available in the project form. A verified Codex account is still required.
+
+## Context actions (0.21.0)
+
+Right-click a chat or project to expand its contextual actions beneath the row. Rename, Archive/Restore and Delete are available when idle, with confirmation before deletion. Chat actions use the official Codex thread RPC for the selected ID; deleting or archiving a different thread does not close the active chat. Project archives are local per account and keep their folders and chats unchanged; removal deletes only the project list entry. Restore via Settings > Archive. Actual desktop interactions require testing.

@@ -3,7 +3,7 @@ use std::{path::{Path,PathBuf},fs,os::unix::fs::{MetadataExt,PermissionsExt}};
 pub const MAX_PROJECTS:usize=32;
 pub const MAX_ROOTS:usize=12;
 #[derive(Debug,Clone,Serialize,Deserialize,PartialEq,Eq)]
-pub struct Project{pub id:String,pub name:String,pub roots:Vec<String>}
+pub struct Project{pub id:String,pub name:String,pub roots:Vec<String>,#[serde(default)]pub archived:bool}
 pub fn directory(path:&str)->Result<String,String>{
     if path.len()>1024||path.chars().any(char::is_control)||!Path::new(path).is_absolute(){return Err("Enter an absolute directory path.".into());}
     let p=fs::canonicalize(path).map_err(|e|format!("Cannot open directory: {e}"))?;

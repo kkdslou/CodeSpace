@@ -80,12 +80,18 @@ enum Tab { Chat, Projects, Changes, Terminal, Settings }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Section { Account, Usage, Models, General, Appearance, Workspace, Performance, Archive, Data, Plugins, Mcp, Updates, About }
 impl std::fmt::Display for Section {
-    fn fmt(&self,f:&mut std::fmt::Formatter<'_>)->std::fmt::Result{f.write_str(match self{Self::Account=>"Account & login",Self::Usage=>"Usage",Self::Models=>"Models & reasoning",Self::General=>"General",Self::Appearance=>"Appearance",Self::Workspace=>"Workspace",Self::Performance=>"Performance",Self::Archive=>"Archived chats",Self::Data=>"Local data & privacy",Self::Plugins=>"Installed plugins",Self::Mcp=>"MCP servers",Self::Updates=>"Updates",Self::About=>"About & diagnostics"})}
+    fn fmt(&self,f:&mut std::fmt::Formatter<'_>)->std::fmt::Result{f.write_str(match self{Self::Account=>"Account & login",Self::Usage=>"Usage",Self::Models=>"Models & reasoning",Self::General=>"General",Self::Appearance=>"Appearance",Self::Workspace=>"Workspace",Self::Performance=>"Performance",Self::Archive=>"Archive",Self::Data=>"Local data & privacy",Self::Plugins=>"Installed plugins",Self::Mcp=>"MCP servers",Self::Updates=>"Updates",Self::About=>"About & diagnostics"})}
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Pending { Init, Account, Login, CancelLogin, Logout, Models, Limits, List, New, Resume, History, Turn, Stop, Command, Archived, ArchiveChat, RestoreChat, RenameChat, Plugins, Mcp }
+enum Pending { DeleteChat, Init, Account, Login, CancelLogin, Logout, Models, Limits, List, New, Resume, History, Turn, Stop, Command, Archived, ArchiveChat, RestoreChat, RenameChat, Plugins, Mcp }
+#[derive(Debug,Clone,PartialEq,Eq)]
+enum ContextTarget{Chat(String),Project(String)}
+#[derive(Debug,Clone,Copy,PartialEq,Eq)]
+enum ContextStage{Menu,Rename,Delete}
+struct ContextMenu{target:ContextTarget,stage:ContextStage,draft:String}
 struct Approval { id:Value, description:String, allow:bool }
 struct Space {
+    context:Option<ContextMenu>,mutation_target:Option<String>,
     account_verified:bool, discovering_accounts:bool, adding_account:bool,
     auth_check_at:Instant,login_started:Option<Instant>,device_code:Option<String>,auth_notice:String,
     project_id:Option<String>,roots:Vec<String>,project_name:String,project_roots:Vec<String>,project_edit:Option<String>,folder_name:String,send_on_start:bool,
@@ -112,7 +118,7 @@ impl Default for Space {
         let ui_theme=appearance::theme(&settings);
         let picker_hsv=appearance::hsv(appearance::accent(&settings.accent));
         let history_chunk=settings.history_chunk;
-        Self {account_verified:false,discovering_accounts:false,adding_account:false,auth_check_at:Instant::now(),login_started:None,device_code:None,auth_notice:String::new(),project_id:None,roots:vec![],project_name:String::new(),project_roots:vec![],project_edit:None,folder_name:String::new(),send_on_start:false,settings, project, cwd:None, session:None, next:1, pending:HashMap::new(), ready:false,
+        Self {context:None,mutation_target:None,account_verified:false,discovering_accounts:false,adding_account:false,auth_check_at:Instant::now(),login_started:None,device_code:None,auth_notice:String::new(),project_id:None,roots:vec![],project_name:String::new(),project_roots:vec![],project_edit:None,folder_name:String::new(),send_on_start:false,settings, project, cwd:None, session:None, next:1, pending:HashMap::new(), ready:false,
             status:"Start the local Codex engine.".into(), account:"Not connected".into(), auth_url:None, login_id:None, limits:"Unavailable".into(),
             models:vec![],model:None,effort:None,chats:vec![],chat_cursor:None,chat_append:false,thread:None,turn:None,busy:false,
             approvals:VecDeque::new(),proposed:HashMap::new(),prompt:String::new(),transcript:String::new(),output:String::new(),diff:String::new(),streamed:false,
@@ -123,6 +129,7 @@ impl Default for Space {
 }
 #[derive(Debug, Clone)]
 enum Message {
+    Context(ContextTarget), CloseContext, ContextRename, ContextDraft(String), ContextSave, ContextArchive, ContextDelete, ContextConfirm,
     Binary(String), Project(String), Connect, Disconnect, Tick, Refresh, Login, DeviceLogin, CheckLogin, OpenLogin, CancelLogin, Logout,
     UseProject, Recent(String), NewChat, SelectChat(Chat), Model(Model), Effort(String), Write(bool),
     Prompt(String), Send, Stop, Approve(Value,bool), Tab(Tab), Command(String), RunCommand,
@@ -198,7 +205,7 @@ impl Space {
         self.send_on_start=false;self.thread=None;self.turn=None;self.transcript_limit=self.settings.history_chunk;self.rename_draft.clear();self.transcript.clear();self.output.clear();self.diff.clear();
         self.approvals.clear();self.proposed.clear();self.streamed=false;self.busy=false;
     }
-    fn clear_account_context(&mut self){self.reset_chat();self.chats.clear();self.chat_cursor=None;self.chat_append=false;self.archived.clear();self.archive_cursor=None;self.archive_loaded=false;self.archive_append=false;self.plugins.clear();self.mcp_servers.clear();self.integration_status="Not loaded".into();self.quota_windows.clear();self.limits="Unavailable".into();self.models.clear();self.model_pages.clear();self.model_default=None;self.model_cursor=None;self.model_page_count=0;self.model=None;self.effort=None;self.workspace_write=false;self.prompt.clear();self.command.clear();self.search.clear();self.cwd=None;self.roots.clear();self.project_id=None;self.project_name.clear();self.project_roots.clear();self.project_edit=None;self.folder_name.clear();self.project.clear();self.pending.retain(|_,(p,_)|!matches!(p,Pending::List|Pending::Archived|Pending::Plugins|Pending::Mcp|Pending::Models|Pending::Limits));}
+    fn clear_account_context(&mut self){self.context=None;self.mutation_target=None;self.reset_chat();self.chats.clear();self.chat_cursor=None;self.chat_append=false;self.archived.clear();self.archive_cursor=None;self.archive_loaded=false;self.archive_append=false;self.plugins.clear();self.mcp_servers.clear();self.integration_status="Not loaded".into();self.quota_windows.clear();self.limits="Unavailable".into();self.models.clear();self.model_pages.clear();self.model_default=None;self.model_cursor=None;self.model_page_count=0;self.model=None;self.effort=None;self.workspace_write=false;self.prompt.clear();self.command.clear();self.search.clear();self.cwd=None;self.roots.clear();self.project_id=None;self.project_name.clear();self.project_roots.clear();self.project_edit=None;self.folder_name.clear();self.project.clear();self.pending.retain(|_,(p,_)|!matches!(p,Pending::List|Pending::Archived|Pending::Plugins|Pending::Mcp|Pending::Models|Pending::Limits));}
     fn disconnect(&mut self) {
         self.account_verified=false;self.clear_account_context();self.session=None;self.ready=false;self.pending.clear();self.finish_login();self.auth_notice.clear();
         self.busy=false;self.command_busy=false;self.turn=None;self.thread=None;self.approvals.clear();
@@ -209,13 +216,21 @@ impl Space {
             json!({"type":"workspaceWrite","writableRoots":self.roots,"networkAccess":false,"excludeTmpdirEnvVar":true,"excludeSlashTmp":true})
         } else {json!({"type":"readOnly"})}
     }
-    fn chat_mutation_pending(&self)->bool{self.pending.values().any(|(p,_)|matches!(p,Pending::ArchiveChat|Pending::RestoreChat|Pending::RenameChat|Pending::Logout))}
-    fn switch_allowed(&self)->bool{!self.discovering_accounts&&!self.busy&&!self.command_busy&&!self.update_installing&&!self.picker_busy&&self.login_started.is_none()&&!self.pending.values().any(|(p,_)|matches!(p,Pending::Login|Pending::CancelLogin|Pending::Logout|Pending::ArchiveChat|Pending::RestoreChat|Pending::RenameChat))}
+    fn chat_mutation_pending(&self)->bool{self.pending.values().any(|(p,_)|matches!(p,Pending::ArchiveChat|Pending::RestoreChat|Pending::RenameChat|Pending::DeleteChat|Pending::Logout))}
+    fn switch_allowed(&self)->bool{!self.discovering_accounts&&!self.busy&&!self.command_busy&&!self.update_installing&&!self.picker_busy&&self.login_started.is_none()&&!self.pending.values().any(|(p,_)|matches!(p,Pending::Login|Pending::CancelLogin|Pending::Logout|Pending::ArchiveChat|Pending::RestoreChat|Pending::RenameChat|Pending::DeleteChat))}
     fn can_install(&self)->bool{self.switch_allowed()&&!self.photo_busy&&!self.update_busy&&!self.update_installed&&self.prompt.trim().is_empty()&&self.auth_url.is_none()&&self.approvals.is_empty()}
     fn project_ready(&self)->bool { self.ready && self.account_verified && !self.update_installing && !self.busy && !self.command_busy && !self.chat_mutation_pending() }
+    fn context_allowed(&self)->bool{self.project_switch_allowed()&&!self.chat_mutation_pending()}
+    fn target_info(&self,t:&ContextTarget)->Option<(String,bool)>{match t{ContextTarget::Chat(id)=>self.chats.iter().find(|c|c.id==*id).map(|c|(c.label.clone(),false)).or_else(||self.archived.iter().find(|c|c.id==*id).map(|c|(c.label.clone(),true))),ContextTarget::Project(id)=>self.settings.projects[self.settings.active_profile].iter().find(|p|p.id==*id).map(|p|(p.name.clone(),p.archived))}}
+    fn chat_mutate(&mut self,p:Pending,id:String,name:Option<String>){
+        if !self.context_allowed(){return;}
+        let method=match p{Pending::ArchiveChat=>"thread/archive",Pending::RestoreChat=>"thread/unarchive",Pending::DeleteChat=>"thread/delete",Pending::RenameChat=>"thread/name/set",_=>return};
+        let mut params=json!({"threadId":id});if let Some(n)=name{params["name"]=json!(n);}
+        if self.rpc(p,method,params){self.mutation_target=Some(id);self.context=None;self.status="Updating conversation…".into();}
+    }
     fn project_switch_allowed(&self)->bool{self.switch_allowed()&&self.prompt.trim().is_empty()&&self.account_verified}
     fn open_project(&mut self,id:&str)->Result<(),String>{
-        let p=self.settings.projects[self.settings.active_profile].iter().find(|p|p.id==id).cloned().ok_or("Project not found.")?;
+        let p=self.settings.projects[self.settings.active_profile].iter().find(|p|p.id==id&&!p.archived).cloned().ok_or("Project not found or archived.")?;
         let roots=projects::validate_roots(&p.roots)?;
         self.reset_chat();self.workspace_write=false;self.cwd=roots.first().cloned();self.roots=roots;
         self.project_id=Some(p.id);self.project.clear();self.tab=Tab::Chat;self.compact_drawer=false;self.status=format!("Opened {}.",p.name);
@@ -257,6 +272,43 @@ impl Space {
     }
     fn update(&mut self,message:Message)->Task<Message> {
         match message {
+            Message::Context(target) if self.context_allowed()=>{
+                if self.context.as_ref().is_some_and(|c|c.target==target){self.context=None;}
+                else if let Some((name,_))=self.target_info(&target){self.context=Some(ContextMenu{target,stage:ContextStage::Menu,draft:name});}
+            }
+            Message::CloseContext=>self.context=None,
+            Message::ContextRename if self.context_allowed()=>{if let Some(c)=&mut self.context{c.stage=ContextStage::Rename;}}
+            Message::ContextDraft(v)=>{if let Some(c)=&mut self.context{c.draft=v.chars().take(120).collect();}}
+            Message::ContextSave if self.context_allowed()=>{
+                if let Some(c)=self.context.as_ref().filter(|c|c.stage==ContextStage::Rename){
+                    let target=c.target.clone();let name=c.draft.trim().to_owned();
+                    if name.is_empty()||name.chars().any(char::is_control){self.status="Enter a valid name.".into();return Task::none();}
+                    if self.target_info(&target).is_none(){self.context=None;return Task::none();}
+                    match target{ContextTarget::Chat(id)=>self.chat_mutate(Pending::RenameChat,id,Some(name)),
+                    ContextTarget::Project(id)=>{let name=match projects::name(&name){Ok(v)=>v,Err(e)=>{self.status=e;return Task::none();}};if let Some(p)=self.settings.projects[self.settings.active_profile].iter_mut().find(|p|p.id==id){p.name=name;self.save();self.status="Project renamed.".into();self.context=None;}}}
+                }
+            }
+            Message::ContextArchive if self.context_allowed()=>{
+                if let Some(target)=self.context.as_ref().map(|c|c.target.clone()){
+                    if let Some((_,archived))=self.target_info(&target){match target{
+                        ContextTarget::Chat(id)=>self.chat_mutate(if archived{Pending::RestoreChat}else{Pending::ArchiveChat},id,None),
+                        ContextTarget::Project(id)=>{
+                            if let Some(p)=self.settings.projects[self.settings.active_profile].iter_mut().find(|p|p.id==id){p.archived=!archived;}
+                            if !archived&&self.project_id.as_deref()==Some(id.as_str()){self.reset_chat();self.cwd=None;self.roots.clear();self.project_id=None;self.workspace_write=false;}
+                            if self.project_edit.as_deref()==Some(id.as_str()){self.project_edit=None;self.project_name.clear();self.project_roots.clear();}
+                            self.context=None;self.save();self.status=if archived{"Project restored.".into()}else{"Project archived. Files and chats unchanged.".into()};
+                        }
+                    }}
+                }
+            }
+            Message::ContextDelete if self.context_allowed()=>{if let Some(c)=&mut self.context{c.stage=ContextStage::Delete;}}
+            Message::ContextConfirm if self.context_allowed()=>{
+                if let Some(target)=self.context.as_ref().filter(|c|c.stage==ContextStage::Delete).map(|c|c.target.clone()){
+                    if self.target_info(&target).is_none(){self.context=None;return Task::none();}
+                    match target{ContextTarget::Chat(id)=>self.chat_mutate(Pending::DeleteChat,id,None),
+                        ContextTarget::Project(id)=>{self.context=None;return Task::done(Message::RemoveProject(id));}}
+                }
+            }
             Message::PanelColor(v)=>{self.settings.panel_color=v;self.dirty=Some(Instant::now());}
             Message::ButtonPadding(v)=>{self.settings.button_padding=v;self.dirty=Some(Instant::now());}
             Message::BorderWidth(v)=>{self.settings.border_width=v;self.dirty=Some(Instant::now());}
@@ -271,7 +323,7 @@ impl Space {
                 _=>{self.settings.spacing=12.0;self.settings.button_padding=9.0;self.settings.sidebar_width=248.0;self.settings.chat_size=15.0;self.settings.radius=14.0;self.settings.button_radius=12.0;self.settings.input_radius=12.0;}
             }self.dirty=Some(Instant::now());}
             Message::Resize(width)=>{let was=self.compact();self.window_width=width;if was!=self.compact(){self.compact_drawer=false;}}
-            Message::ToggleSidebar=>{if self.compact(){self.compact_drawer=!self.compact_drawer;}else{self.settings.sidebar_visible=!self.settings.sidebar_visible;self.dirty=Some(Instant::now());}}
+            Message::ToggleSidebar=>{self.context=None;if self.compact(){self.compact_drawer=!self.compact_drawer;}else{self.settings.sidebar_visible=!self.settings.sidebar_visible;self.dirty=Some(Instant::now());}}
             Message::ColorTarget(v)=>{self.color_target=v;self.picker_hsv=appearance::hsv(if v{appearance::base(&self.settings.background)}else{appearance::accent(&self.settings.accent)});}
             Message::ColorChannel(i,v)=>{if i<3{self.picker_hsv[i]=v;let hex=appearance::hex_string(appearance::from_hsv(self.picker_hsv));if self.color_target{self.base_draft=hex;}else{self.accent_draft=hex;}}}
             Message::MoreHistory=>self.transcript_limit=(self.transcript_limit+self.settings.history_chunk).min(MAX_TEXT),
@@ -287,14 +339,14 @@ impl Space {
                 }
             }
             Message::ArchiveCurrent if self.project_ready()&&!self.pending.values().any(|(p,_)|*p==Pending::ArchiveChat)=>{
-                if let Some(id)=self.thread.clone(){self.rpc(Pending::ArchiveChat,"thread/archive",json!({"threadId":id}));}
+                if let Some(id)=self.thread.clone(){self.chat_mutate(Pending::ArchiveChat,id,None);}
             }
             Message::RestoreChat(id) if self.ready&&self.account_verified&&!self.busy&&!self.command_busy&&!self.chat_mutation_pending()=>{
-                if self.archived.iter().any(|t|t.id==id){self.rpc(Pending::RestoreChat,"thread/unarchive",json!({"threadId":id}));}
+                if self.archived.iter().any(|t|t.id==id){self.chat_mutate(Pending::RestoreChat,id,None);}
             }
             Message::RenameDraft(v)=>self.rename_draft=v,
             Message::RenameCurrent if self.project_ready()&&!self.pending.values().any(|(p,_)|*p==Pending::RenameChat)=>{
-                if let Some(id)=self.thread.clone(){let name=self.rename_draft.trim().chars().take(120).collect::<String>();if !name.is_empty(){self.rpc(Pending::RenameChat,"thread/name/set",json!({"threadId":id,"name":name}));}}
+                if let Some(id)=self.thread.clone(){let name=self.rename_draft.trim().chars().take(120).collect::<String>();if !name.is_empty(){self.chat_mutate(Pending::RenameChat,id,Some(name));}}
             }
             Message::RefreshPlugins if self.ready&&self.account_verified&&!self.busy&&!self.pending.values().any(|(p,_)|*p==Pending::Plugins)=>{
                 self.integration_status="Loading installed plugins…".into();
@@ -357,7 +409,7 @@ impl Space {
             Message::BaseDraft(v)=>{if self.color_target{if let Some(c)=appearance::hex(&v){self.picker_hsv=appearance::hsv(c);}}self.base_draft=v;},
             Message::ApplyAccent=>{if appearance::hex(&self.accent_draft).is_some(){self.settings.accent=self.accent_draft.clone();self.sync_color();}else{self.status="Use a color in #RRGGBB format.".into();}}
             Message::ApplyBase=>{if appearance::hex(&self.base_draft).is_some(){self.settings.background=self.base_draft.clone();self.sync_color();}else{self.status="Use a color in #RRGGBB format.".into();}}
-            Message::Section(s)=>{self.section=s;self.tab=Tab::Settings;self.compact_drawer=false;},
+            Message::Section(s)=>{self.context=None;self.section=s;self.tab=Tab::Settings;self.compact_drawer=false;},
             Message::Search(s)=>self.search=s,
             Message::Background(s)=>{self.settings.background=s;self.sync_color();}
             Message::PhotoPath(s)=>self.photo_path=s,
@@ -446,7 +498,7 @@ impl Space {
                 let list=&mut self.settings.projects[self.settings.active_profile];
                 let id=self.project_edit.clone().unwrap_or_else(||uuid::Uuid::new_v4().to_string());
                 if list.len()>=projects::MAX_PROJECTS&&!list.iter().any(|p|p.id==id){self.status="Project limit reached.".into();return Task::none();}
-                list.retain(|p|p.id!=id);list.insert(0,projects::Project{id:id.clone(),name,roots});
+                list.retain(|p|p.id!=id);list.insert(0,projects::Project{id:id.clone(),name,roots,archived:false});
                 self.save();if let Err(e)=self.open_project(&id){self.status=e;}
             }
             Message::OpenProject(id) if self.project_switch_allowed()=>{if let Err(e)=self.open_project(&id){self.status=e;}}
@@ -488,7 +540,7 @@ impl Space {
                     }
                 }
             }
-            Message::Tab(v)=>{self.tab=v;self.compact_drawer=false;},
+            Message::Tab(v)=>{self.context=None;self.tab=v;self.compact_drawer=false;},
             Message::Command(v)=>self.command=v,
             Message::RunCommand if self.project_ready() && !self.roots.is_empty() && !self.command.trim().is_empty()=>{
                 // No implicit shell, no elevation, no network, no writable roots.
@@ -554,6 +606,7 @@ impl Space {
                 Pending::Plugins|Pending::Mcp=>self.integration_status=format!("Unavailable: {}",field(e,"message")),
                 _=>{}
             }
+            if matches!(pending,Pending::DeleteChat|Pending::ArchiveChat|Pending::RestoreChat|Pending::RenameChat){self.mutation_target=None;}
             self.status=format!("Request failed: {}",field(e,"message"));return;
         }
         let r=&v["result"];
@@ -654,9 +707,15 @@ impl Space {
                 }}
                 self.archive_cursor=r["nextCursor"].as_str().map(str::to_owned);self.archive_loaded=true;
             }
-            Pending::ArchiveChat=>{self.reset_chat();self.list();self.status="Chat archived.".into();return self.load_archive_now();}
-            Pending::RestoreChat=>{self.list();self.status="Chat restored.".into();return self.load_archive_now();}
-            Pending::RenameChat=>{self.rename_draft.clear();self.list();self.status="Chat renamed.".into();}
+            Pending::ArchiveChat|Pending::RestoreChat|Pending::RenameChat|Pending::DeleteChat=>{
+                if let Some(id)=self.mutation_target.take(){
+                    if matches!(pending,Pending::ArchiveChat|Pending::DeleteChat)&&self.thread.as_deref()==Some(id.as_str()){self.reset_chat();}
+                    if matches!(pending,Pending::ArchiveChat|Pending::DeleteChat){self.chats.retain(|c|c.id!=id);}
+                    if matches!(pending,Pending::RestoreChat|Pending::DeleteChat){self.archived.retain(|c|c.id!=id);}
+                }
+                self.rename_draft.clear();self.pending.retain(|_,(p,_)|!matches!(p,Pending::List|Pending::Archived));self.list();self.load_archive_now();
+                self.status=match pending{Pending::ArchiveChat=>"Chat archived.",Pending::RestoreChat=>"Chat restored.",Pending::DeleteChat=>"Chat deleted by Codex.",_=>"Chat renamed."}.into();
+            }
             Pending::Plugins=>{
                 self.plugins.clear();
                 if let Some(markets)=r["marketplaces"].as_array(){for market in markets{if let Some(items)=market["plugins"].as_array(){for plugin in items{if plugin["installed"].as_bool()==Some(true){self.plugins.push(format!("{}  ·  {}  ·  {}",field(plugin,"name"),plugin["localVersion"].as_str().or_else(||plugin["version"].as_str()).unwrap_or("version unavailable"),if plugin["enabled"].as_bool()==Some(true){"Enabled"}else{"Disabled"}));}}}}}
@@ -909,15 +968,45 @@ impl Space {
             row![input.width(Length::Fill),self.btn("Apply").on_press(if self.color_target{Message::ApplyBase}else{Message::ApplyAccent})].spacing(8)
         ].spacing(8).into()
     }
+    fn context_row<'a>(&'a self,content:impl Into<Element<'a,Message>>,target:ContextTarget)->Element<'a,Message>{
+        let mut area=iced::widget::mouse_area(content);
+        if self.context_allowed(){area=area.on_right_press(Message::Context(target.clone()));}
+        let mut body=column![area].spacing(3);
+        if self.context_allowed(){
+            if let Some(c)=self.context.as_ref().filter(|c|c.target==target){
+                let mut menu=column![].spacing(5);
+                let is_project=matches!(&target,ContextTarget::Project(_));
+                let archived=self.target_info(&target).is_some_and(|(_,a)|a);
+                match c.stage{
+                    ContextStage::Menu=>{
+                        menu=menu.push(self.btn("Rename").width(Length::Fill).style(self.button_style(2)).on_press(Message::ContextRename))
+                            .push(self.btn(if archived{"Restore"}else{"Archive"}).width(Length::Fill).style(self.button_style(2)).on_press(Message::ContextArchive))
+                            .push(self.btn("Delete").width(Length::Fill).style(self.button_style(2)).on_press(Message::ContextDelete));
+                    }
+                    ContextStage::Rename=>{
+                        menu=menu.push(text("New name").size(12)).push(self.input("Name",&c.draft).on_input(Message::ContextDraft).on_submit(Message::ContextSave).width(Length::Fill))
+                            .push(self.btn("Save").width(Length::Fill).on_press(Message::ContextSave));
+                    }
+                    ContextStage::Delete=>{
+                        menu=menu.push(text(if is_project{"Remove project from list? Files and chats stay."}else{"Permanently delete this Codex conversation?"}).size(13))
+                            .push(self.btn("Confirm delete").width(Length::Fill).on_press(Message::ContextConfirm));
+                    }
+                }
+                menu=menu.push(self.btn("Cancel").width(Length::Fill).style(self.button_style(1)).on_press(Message::CloseContext));
+                body=body.push(self.panel(menu,Length::Fill));
+            }
+        }
+        body.into()
+    }
     fn projects_view(&self)->Element<'_,Message>{
         if !self.account_verified{return self.panel(column![text("Projects").size(26),text("Connect your Codex account to manage its projects.")].spacing(10),Length::Fill).into();}
         let mut body=column![text("Projects").size(26),text("Select one or more directories. A mounted disk can be selected by its mount path; broad roots stay read-only.").size(13)].spacing(12);
         let allowed=self.project_switch_allowed();
         let mut new=self.btn("+ New project");if allowed{new=new.on_press(Message::NewProject);}body=body.push(new);
-        for p in &self.settings.projects[self.settings.active_profile]{
-            let mut open=self.btn("Open");let mut edit=self.btn("Edit").style(self.button_style(1));let mut remove=self.btn("Remove from list").style(self.button_style(2));
-            if allowed{open=open.on_press(Message::OpenProject(p.id.clone()));edit=edit.on_press(Message::EditProject(p.id.clone()));remove=remove.on_press(Message::RemoveProject(p.id.clone()));}
-            body=body.push(self.panel(column![text(&p.name).size(17),text(p.roots.join("\n")).size(12),row![open,edit,remove].spacing(6).wrap()].spacing(5),Length::Fill));
+        for p in self.settings.projects[self.settings.active_profile].iter().filter(|p|!p.archived){
+            let mut open=self.btn("Open");let mut edit=self.btn("Edit folders").style(self.button_style(1));let mut more=self.btn("⋯").style(self.button_style(2));
+            if allowed{open=open.on_press(Message::OpenProject(p.id.clone()));edit=edit.on_press(Message::EditProject(p.id.clone()));more=more.on_press(Message::Context(ContextTarget::Project(p.id.clone())));}
+            body=body.push(self.context_row(self.panel(column![text(&p.name).size(17),text(p.roots.join("\n")).size(12),row![open,edit,more].spacing(6).wrap()].spacing(5),Length::Fill),ContextTarget::Project(p.id.clone())));
         }
         let mut choose=self.btn("Browse").style(self.button_style(1));let mut add=self.btn("Add directory");let mut create=self.btn("Create folder").style(self.button_style(1));let mut save=self.btn("Save & open");
         if allowed{choose=choose.on_press(Message::Pick(true));add=add.on_press(Message::AddRoot);create=create.on_press(Message::CreateFolder);if !self.project_name.trim().is_empty()&&!self.project_roots.is_empty(){save=save.on_press(Message::SaveProject);}}
@@ -960,12 +1049,13 @@ impl Space {
             Section::General=>column![text("General").size(26),checkbox("Connect automatically",self.settings.auto_connect).on_toggle(Message::AutoConnect),checkbox("Restore last project on launch",self.settings.restore_project).on_toggle(Message::RestoreProject),checkbox("Show connection status",self.settings.show_status).on_toggle(Message::ShowStatus),checkbox("Show sidebar",self.settings.sidebar_visible).on_toggle(Message::SidebarVisible),checkbox("Show console tab",self.settings.show_console).on_toggle(Message::ShowConsole),checkbox("Show model selector in chat",self.settings.show_model_picker).on_toggle(Message::ShowModelPicker),checkbox("Show copy button in chat",self.settings.show_copy).on_toggle(Message::ShowCopy),text("Preferences are saved automatically.").size(12)].spacing(16).into(),
             Section::Performance=>column![text("Performance").size(26),checkbox("Low-power mode",self.settings.low_power).on_toggle(Message::LowPower),text("Initial chat display budget (bytes)").size(14),self.pick(["8000","16000","24000","48000","64000"].map(str::to_owned).to_vec(),Some(self.settings.history_chunk.to_string()),Message::HistoryChunk).width(Length::Fill),text("Idle event interval (ms)").size(14),self.pick(["250","500","1000","1500"].map(str::to_owned).to_vec(),Some(self.settings.idle_poll_ms.to_string()),Message::IdlePoll).width(Length::Fill),text("Active requests keep their faster polling rate. Lower history budgets reduce text layout work; earlier buffered text remains available.").size(13)].spacing(14).into(),
             Section::Archive=>{
-                let mut body=column![text("Archived chats").size(26),text("Archive or restore conversations in the official Codex history.").size(13)].spacing(12);
+                let mut body=column![text("Archive").size(26),text("Archive or restore conversations in the official Codex history.").size(13)].spacing(12);
                 let mut load=self.btn("Refresh archive");if self.ready{load=load.on_press(Message::LoadArchive(false));}
                 let mut archive=self.btn("Archive current chat").style(self.button_style(1));if self.project_ready()&&self.thread.is_some(){archive=archive.on_press(Message::ArchiveCurrent);}
                 body=body.push(row![load,archive].spacing(8).wrap());
                 if self.archive_loaded&&self.archived.is_empty(){body=body.push(text("No archived chats found."));}
-                for c in &self.archived{let mut restore=self.btn("Restore").style(self.button_style(1));if self.ready&&!self.busy{restore=restore.on_press(Message::RestoreChat(c.id.clone()));}body=body.push(self.panel(row![text(&c.label).width(Length::Fill),restore].spacing(8),Length::Fill));}
+                for c in &self.archived{let mut restore=self.btn("Restore").style(self.button_style(1));if self.context_allowed(){restore=restore.on_press(Message::RestoreChat(c.id.clone()));}body=body.push(self.context_row(self.panel(row![text(&c.label).width(Length::Fill),restore].spacing(8),Length::Fill),ContextTarget::Chat(c.id.clone())));}
+                if self.account_verified{body=body.push(text("Archived projects").size(20));for p in self.settings.projects[self.settings.active_profile].iter().filter(|p|p.archived){let mut more=self.btn("⋯").style(self.button_style(1));if self.context_allowed(){more=more.on_press(Message::Context(ContextTarget::Project(p.id.clone())));}body=body.push(self.context_row(self.panel(row![text(&p.name).width(Length::Fill),more].spacing(8),Length::Fill),ContextTarget::Project(p.id.clone())));}}
                 if self.archive_cursor.is_some(){body=body.push(self.btn("Load more").on_press(Message::LoadArchive(true)));}
                 body.into()
             }
@@ -1038,11 +1128,11 @@ impl Space {
         let general=if self.project_switch_allowed(){general.on_press(Message::GeneralChat)}else{general};
         let mut sidebar=column![text("CodeSpace").size(25),new_chat,general,self.btn("Projects").width(Length::Fill).style(self.button_style(1)).on_press(Message::Tab(Tab::Projects))].spacing(8);
         let mut plist=column![].spacing(4);
-        if self.account_verified{for p in &self.settings.projects[self.settings.active_profile]{
+        if self.account_verified{for p in self.settings.projects[self.settings.active_profile].iter().filter(|p|!p.archived){
             let mut b=self.btn(text(&p.name).size(13)).width(Length::Fill).style(self.button_style(if self.project_id.as_ref()==Some(&p.id){1}else{2}));
-            if self.project_switch_allowed(){b=b.on_press(Message::OpenProject(p.id.clone()));}plist=plist.push(b);
+            if self.project_switch_allowed(){b=b.on_press(Message::OpenProject(p.id.clone()));}plist=plist.push(self.context_row(b,ContextTarget::Project(p.id.clone())));
         }}
-        if self.account_verified&&!self.settings.projects[self.settings.active_profile].is_empty(){sidebar=sidebar.push(scrollable(plist).height(Length::Fixed(110.0)));}
+        if self.account_verified&&self.settings.projects[self.settings.active_profile].iter().any(|p|!p.archived){sidebar=sidebar.push(scrollable(plist).height(Length::Fixed(110.0)));}
         sidebar=sidebar.push(self.input("Search chats",&self.search).padding(10).on_input(Message::Search));
         let mut chats=column![].spacing(4);
         let search=self.search.to_lowercase();
@@ -1050,7 +1140,7 @@ impl Space {
             if !search.is_empty()&&!c.label.to_lowercase().contains(&search){continue;}
             let active=self.thread.as_deref()==Some(c.id.as_str());
             let mut b=self.btn(text(&c.label).size(13)).padding(10).width(Length::Fill).style(self.button_style(if active{1}else{2}));
-            if self.can_open_chat(){b=b.on_press(Message::SelectChat(c.clone()));}chats=chats.push(b);
+            if self.can_open_chat(){b=b.on_press(Message::SelectChat(c.clone()));}chats=chats.push(self.context_row(b,ContextTarget::Chat(c.id.clone())));
         }
         if self.chat_cursor.is_some(){let mut more=self.btn("Load more chats");if self.can_open_chat(){more=more.on_press(Message::MoreChats);}chats=chats.push(more);}
         let mut refresh=self.btn("Refresh local chats").style(self.button_style(1));if self.can_open_chat(){refresh=refresh.on_press(Message::RefreshChats);}
@@ -1140,6 +1230,16 @@ mod tests {
         assert!(s.auth_notice.contains("Checking account"));
     }
     #[test] fn general_chat_does_not_require_project(){let mut s=Space::default();s.settings=Settings::default();s.ready=true;s.account_verified=true;s.cwd=None;assert!(s.project_ready());assert_eq!(s.sandbox()["type"],"readOnly");}
+    #[test] fn context_targets_selected_chat_not_active(){
+        let mut s=Space::default();s.settings=Settings::default();s.ready=true;s.account_verified=true;s.thread=Some("active".into());
+        s.chats.push(Chat{id:"other".into(),label:"Other chat".into(),cwd:None});
+        let _=s.update(Message::Context(ContextTarget::Chat("other".into())));
+        assert_eq!(s.context.as_ref().unwrap().target,ContextTarget::Chat("other".into()));
+        let _=s.update(Message::ContextDelete);assert_eq!(s.context.as_ref().unwrap().stage,ContextStage::Delete);assert_eq!(s.thread.as_deref(),Some("active"));
+        s.mutation_target=Some("other".into());s.pending.insert(42,(Pending::DeleteChat,Instant::now()));
+        s.frame(json!({"id":42,"result":{}}));assert_eq!(s.thread.as_deref(),Some("active"));assert!(s.chats.is_empty());
+    }
+    #[test] fn older_projects_default_unarchived(){let p:projects::Project=serde_json::from_value(json!({"id":"old","name":"Old","roots":["/tmp"]})).unwrap();assert!(!p.archived);}
     #[test] fn default_is_read_only(){let s=Space::default();assert_eq!(s.sandbox()["type"],"readOnly");}
     #[test] fn history_formats_messages(){let t=json!({"turns":[{"items":[{"type":"userMessage","content":[{"type":"text","text":"Hello"}]},{"type":"agentMessage","text":"World"}]}]});let h=history(&t);assert!(h.contains("Hello")&&h.contains("World"));}
 }
