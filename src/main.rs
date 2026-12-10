@@ -175,7 +175,7 @@ impl Space {
             Message::Dim(v)=>{self.settings.dim=v;self.dirty=Some(Instant::now());self.photo_dirty=true;self.photo_changed=Some(Instant::now());}
             Message::RemovePhoto if !self.photo_busy=>{match appearance::remove(){Ok(())=>{self.settings.photo=false;self.photo_handle=None;self.save();},Err(e)=>self.status=e}}
             Message::AutoConnect(v)=>{self.settings.auto_connect=v;self.save();}
-            Message::ResetAppearance if !self.photo_busy=>{self.settings.background="White".into();self.settings.accent="Red".into();self.settings.opacity=0.96;self.settings.radius=14.0;self.settings.blur=0.0;self.settings.dim=0.0;self.settings.low_power=false;self.settings.photo=false;self.photo_handle=None;self.save();}
+            Message::ResetAppearance if !self.photo_busy=>{if let Err(e)=appearance::remove(){self.status=e;return Task::none();}self.settings.background="White".into();self.settings.accent="Red".into();self.settings.opacity=0.96;self.settings.radius=14.0;self.settings.blur=0.0;self.settings.dim=0.0;self.settings.low_power=false;self.settings.photo=false;self.photo_handle=None;self.save();}
             Message::CopyChat=>return iced::clipboard::write(self.transcript.clone()),
             Message::OpenFolder=>{if let Some(p)=&self.cwd{open_external(p,&mut self.status);}}
             Message::CheckUpdates if !self.update_busy=>{self.update_busy=true;self.update_status="Checking…".into();return Task::perform(async{tokio::task::spawn_blocking(updates::check).await.map_err(|e|e.to_string()).and_then(|r|r)},Message::UpdateResult);}
@@ -231,8 +231,8 @@ impl Space {
                 self.reset_chat();
                 self.busy=self.rpc(Pending::Resume,"thread/resume",json!({"threadId":chat.id,"cwd":self.cwd,"sandbox":"read-only","approvalPolicy":"never"}));
             }
-            Message::Model(v) if !self.busy=>{self.effort=Some(v.default.clone()).filter(|s|!s.is_empty());self.model=Some(v);}
-            Message::Effort(v) if !self.busy=>self.effort=Some(v),
+            Message::Model(v) if !self.busy=>{self.effort=Some(v.default.clone()).filter(|s|!s.is_empty());self.settings.model_id=Some(v.id.clone());self.settings.effort=self.effort.clone();self.model=Some(v);self.save();}
+            Message::Effort(v) if !self.busy=>{self.effort=Some(v);self.settings.effort=self.effort.clone();self.save();},
             Message::Write(v) if !self.busy && !self.command_busy=>self.workspace_write=v,
             Message::Prompt(v)=>self.prompt=v,
             Message::Send if self.project_ready() && self.thread.is_some() && !self.prompt.trim().is_empty()=>{
@@ -337,10 +337,10 @@ impl Space {
                     let efforts=m["supportedReasoningEfforts"].as_array().map(|a|a.iter().filter_map(|e|e["reasoningEffort"].as_str().map(str::to_owned)).collect()).unwrap_or_default();
                     Some(Model{id:id.into(),label:m["displayName"].as_str().unwrap_or(id).into(),efforts,default:field(m,"defaultReasoningEffort").into()})
                 }).collect()).unwrap_or_default();
-                let previous=self.model.as_ref().map(|m|m.id.clone());
+                let previous=self.model.as_ref().map(|m|m.id.clone()).or_else(||self.settings.model_id.clone());
                 self.model=self.models.iter().find(|m|Some(&m.id)==previous.as_ref()).cloned()
                     .or_else(||self.models.iter().find(|m|r["data"].as_array().is_some_and(|a|a.iter().any(|v|v["model"].as_str()==Some(m.id.as_str()) && v["isDefault"].as_bool()==Some(true)))).cloned());
-                self.effort=self.model.as_ref().map(|m|m.default.clone()).filter(|s|!s.is_empty());
+                self.effort=self.model.as_ref().and_then(|m|self.settings.effort.clone().filter(|e|m.efforts.contains(e)).or_else(||Some(m.default.clone()).filter(|s|!s.is_empty())));
             }
             Pending::Limits=>self.show_limits(&r["rateLimits"]),
             Pending::List=>{

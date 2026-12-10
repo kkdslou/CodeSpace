@@ -15,13 +15,16 @@ pub struct Settings {
     pub blur: f32,
     pub dim: f32,
     pub auto_connect: bool,
+    #[serde(default)]
     pub schema: u32,
+    pub model_id: Option<String>,
+    pub effort: Option<String>,
 }
 
 impl Default for Settings {
     fn default() -> Self {
         Self { binary:"codex".into(), recent:vec![], opacity:0.96, radius:14.0,
-            accent:"Red".into(), low_power:false, background:"White".into(), photo:false, blur:0.0, dim:0.0, auto_connect:true, schema:1 }
+            accent:"Red".into(), low_power:false, background:"White".into(), photo:false, blur:0.0, dim:0.0, auto_connect:true, schema:1, model_id:None, effort:None }
     }
 }
 
@@ -34,6 +37,7 @@ pub fn file() -> Option<PathBuf> {
 impl Settings {
     pub fn load() -> Self {
         let mut s = file().and_then(|p|fs::read(p).ok()).and_then(|v|serde_json::from_slice::<Self>(&v).ok()).unwrap_or_default();
+        if s.schema==0 { if s.accent=="Silver" {s.accent="Red".into();} if (s.opacity-0.89).abs()<0.001{s.opacity=0.96;} s.schema=1; }
         s.opacity=s.opacity.clamp(0.65,1.0); s.radius=s.radius.clamp(0.0,24.0); s.recent.truncate(20); s.blur=s.blur.clamp(0.0,30.0);s.dim=s.dim.clamp(0.0,0.8); s
     }
     pub fn save(&self) -> io::Result<()> {
