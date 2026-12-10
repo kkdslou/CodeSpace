@@ -605,7 +605,6 @@ impl Space {
         let mut tabs=row![self.btn(if self.settings.sidebar_visible{"Hide sidebar"}else{"Show sidebar"}).style(self.button_style(2)).on_press(Message::SidebarVisible(!self.settings.sidebar_visible))].spacing(6);
         if self.tab==Tab::Settings {tabs=tabs.push(self.btn("Back to chat").style(self.button_style(1)).on_press(Message::Tab(Tab::Chat)));}
         else {tabs=tabs.push(self.nav("Chat",Tab::Chat)).push(self.nav("Changes",Tab::Changes)).push(self.nav("Console",Tab::Terminal));}
-        if !self.settings.sidebar_visible {tabs=tabs.push(iced::widget::Space::with_width(Length::Fill)).push(self.btn("Settings").style(self.button_style(1)).on_press(Message::Section(Section::Appearance)));}
         let mut center=column![tabs].spacing(self.settings.spacing).width(Length::Fill).height(Length::Fill);
         let quiet=matches!(self.status.as_str(),"Engine connected."|"Chat ready."|"Turn: completed"|"Project selected. Start or resume a chat."|"Start the local Codex engine.");
         if self.settings.show_status||!quiet {center=center.push(text(&self.status).size(12));}
