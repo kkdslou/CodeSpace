@@ -1182,7 +1182,6 @@ impl Space {
                 body.push(refresh).push(text("Limits are supplied by Codex; unavailable values are not estimated.").size(12)).into()
             }
             Section::Models=>{
-                if self.account_verified&&(self.busy||!self.activity.entries.is_empty()||!self.activity.plan.is_empty()){center=center.push(self.activity_view());}
                 let efforts=self.model.as_ref().map(|m|m.efforts.clone()).unwrap_or_default();
                 let mut refresh=self.btn("Refresh models");if self.ready&&!self.busy{refresh=refresh.on_press(Message::Refresh);}
                 let mut body=column![text("Models & reasoning").size(26),checkbox("Refresh models every 5 minutes while connected",self.settings.auto_refresh_models).on_toggle(Message::AutoRefreshModels),text("Default model").size(14),self.pick(self.models.clone(),self.model.clone(),Message::Model).placeholder("Engine default").width(Length::Fill),text("Reasoning effort").size(14),self.pick(efforts,self.effort.clone(),Message::Effort).placeholder("Default").width(Length::Fill),refresh,text(format!("{} models reported by the engine",self.models.len())).size(13)].spacing(12);
@@ -1381,6 +1380,7 @@ impl Space {
                     }
                     center=center.push(self.panel(column![tools,scrollable(messages).id(iced::widget::scrollable::Id::new("chat-history")).on_scroll(|v|Message::ScrollChat(v.relative_offset().y)).height(Length::Fill)].spacing(8),Length::Fill).height(Length::Fill));
                 }
+                if self.account_verified&&(self.busy||!self.activity.entries.is_empty()||!self.activity.plan.is_empty()){center=center.push(self.activity_view());}
                 let efforts=self.model.as_ref().map(|m|m.efforts.clone()).unwrap_or_default();
                 let model=self.pick(self.models.clone(),self.model.clone(),Message::Model).placeholder("Default model").width(Length::Fill);
                 let effort=self.pick(efforts,self.effort.clone(),Message::Effort).placeholder("Default effort").width(Length::Fill);
