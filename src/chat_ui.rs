@@ -57,7 +57,7 @@ pub fn scoped_path(path:&str,roots:&[String],cwd:Option<&str>)->bool{
     if full.components().any(|c|matches!(c,Component::Normal(n) if n==".git"||n==".codex"||n==".ssh"||n==".gnupg")){return false;}
     // Inspect the nearest existing ancestor, including symlinks, before approving a new file.
     let mut existing=full.as_path();
-    loop{match std::fs::symlink_metadata(existing){Ok(_)=>break,Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{let Some(parent)=existing.parent()else{return false;};existing=parent;},Err(_)=>return false;}}
+    loop{match std::fs::symlink_metadata(existing){Ok(_)=>break,Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{let Some(parent)=existing.parent()else{return false;};existing=parent;},Err(_)=>return false,}}
     let Ok(resolved)=std::fs::canonicalize(existing)else{return false;};
     if resolved!=existing{return false;}
     roots.iter().any(|r|full.starts_with(r)&&resolved.starts_with(r)&&crate::projects::directory(r).as_deref()==Ok(r.as_str()))
