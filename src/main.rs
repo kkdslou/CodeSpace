@@ -658,7 +658,7 @@ impl Space {
     }
     fn profile_picker(&self)->Element<'_,Message>{
         let mut items=row![].spacing(5);
-        for i in 0..profiles::COUNT{let mut b=self.btn(profiles::label(i)).style(self.button_style(if i==self.settings.active_profile{0}else{1}));if self.switch_allowed()&&i!=self.settings.active_profile{b=b.on_press(Message::SelectProfile(i));}items=items.push(b);}
+        for i in 0..profiles::COUNT{let mut b=self.btn(text(profiles::label(i))).style(self.button_style(if i==self.settings.active_profile{0}else{1}));if self.switch_allowed()&&i!=self.settings.active_profile{b=b.on_press(Message::SelectProfile(i));}items=items.push(b);}
         items.wrap().into()
     }
     fn account_view(&self)->Element<'_,Message>{
@@ -698,9 +698,9 @@ impl Space {
         column![row![self.btn("Accent").style(self.button_style(if self.color_target{2}else{0})).on_press(Message::ColorTarget(false)),self.btn("Background").style(self.button_style(if self.color_target{0}else{2})).on_press(Message::ColorTarget(true))].spacing(6),
             palette.wrap(),
             preview,
-            text(format!("Hue · {:.0}°",h)).size(13),slider(0.0..=360.0,h,|v|Message::ColorChannel(0,v)).step(1.0),
-            text(format!("Saturation · {:.0}%",s*100.0)).size(13),slider(0.0..=1.0,s,|v|Message::ColorChannel(1,v)).step(0.01),
-            text(format!("Brightness · {:.0}%",v*100.0)).size(13),slider(0.0..=1.0,v,|v|Message::ColorChannel(2,v)).step(0.01),
+            text(format!("Hue · {:.0}°",h)).size(13),slider(0.0..=360.0,h,|v|Message::ColorChannel(0,v)).step(1.0_f32),
+            text(format!("Saturation · {:.0}%",s*100.0)).size(13),slider(0.0..=1.0,s,|v|Message::ColorChannel(1,v)).step(0.01_f32),
+            text(format!("Brightness · {:.0}%",v*100.0)).size(13),slider(0.0..=1.0,v,|v|Message::ColorChannel(2,v)).step(0.01_f32),
             row![input.width(Length::Fill),self.btn("Apply").on_press(if self.color_target{Message::ApplyBase}else{Message::ApplyAccent})].spacing(8)
         ].spacing(8).into()
     }
@@ -766,26 +766,26 @@ impl Space {
                         self.btn("Gray").style(self.button_style(if self.settings.background=="Gray"{0}else{1})).on_press(Message::Background("Gray".into())),
                         self.btn("Black").style(self.button_style(if self.settings.background=="Black"{0}else{1})).on_press(Message::Background("Black".into()))].spacing(8).wrap(),
                     self.color_picker(),
-                    text("Layout").size(17),row![self.btn("Compact").on_press(Message::Preset("Compact".into())),self.btn("Balanced").on_press(Message::Preset("Balanced".into())),self.btn("Spacious").on_press(Message::Preset("Spacious".into()))].spacing(8).wrap(),text("Panel color").size(13),self.pick(["Auto","White","Mist","Ivory","Gray","Graphite","Black"].map(str::to_owned).to_vec(),Some(self.settings.panel_color.clone()),Message::PanelColor).width(Length::Fill),text(format!("Control padding · {:.0} px",self.settings.button_padding)),slider(6.0..=16.0,self.settings.button_padding,Message::ButtonPadding).step(1.0),text(format!("Border thickness · {:.1} px",self.settings.border_width)),slider(0.0..=3.0,self.settings.border_width,Message::BorderWidth).step(0.5),
-                    text(format!("Interface scale · {:.0}%",self.settings.ui_scale*100.0)),slider(0.85..=1.25,self.settings.ui_scale,Message::UiScale).step(0.05),
-                    text(format!("Chat text · {:.0} px",self.settings.chat_size)),slider(12.0..=22.0,self.settings.chat_size,Message::ChatSize).step(1.0),
+                    text("Layout").size(17),row![self.btn("Compact").on_press(Message::Preset("Compact".into())),self.btn("Balanced").on_press(Message::Preset("Balanced".into())),self.btn("Spacious").on_press(Message::Preset("Spacious".into()))].spacing(8).wrap(),text("Panel color").size(13),self.pick(["Auto","White","Mist","Ivory","Gray","Graphite","Black"].map(str::to_owned).to_vec(),Some(self.settings.panel_color.clone()),Message::PanelColor).width(Length::Fill),text(format!("Control padding · {:.0} px",self.settings.button_padding)),slider(6.0..=16.0,self.settings.button_padding,Message::ButtonPadding).step(1.0_f32),text(format!("Border thickness · {:.1} px",self.settings.border_width)),slider(0.0..=3.0,self.settings.border_width,Message::BorderWidth).step(0.5_f32),
+                    text(format!("Interface scale · {:.0}%",self.settings.ui_scale*100.0)),slider(0.85..=1.25,self.settings.ui_scale,Message::UiScale).step(0.05_f32),
+                    text(format!("Chat text · {:.0} px",self.settings.chat_size)),slider(12.0..=22.0,self.settings.chat_size,Message::ChatSize).step(1.0_f32),
                     self.pick(["System","Monospace"].map(str::to_owned).to_vec(),Some(self.settings.font_family.clone()),Message::FontFamily).width(Length::Fill),
-                    text(format!("Sidebar width · {:.0} px",self.settings.sidebar_width)),slider(210.0..=340.0,self.settings.sidebar_width,Message::SidebarWidth).step(5.0),
-                    text(format!("Layout spacing · {:.0} px",self.settings.spacing)),slider(6.0..=24.0,self.settings.spacing,Message::Spacing).step(1.0),
-                    text(format!("Button rounding · {:.0} px",self.settings.button_radius)),slider(0.0..=24.0,self.settings.button_radius,Message::ButtonRadius).step(1.0),
-                    text(format!("Input rounding · {:.0} px",self.settings.input_radius)),slider(0.0..=24.0,self.settings.input_radius,Message::InputRadius).step(1.0),
+                    text(format!("Sidebar width · {:.0} px",self.settings.sidebar_width)),slider(210.0..=340.0,self.settings.sidebar_width,Message::SidebarWidth).step(5.0_f32),
+                    text(format!("Layout spacing · {:.0} px",self.settings.spacing)),slider(6.0..=24.0,self.settings.spacing,Message::Spacing).step(1.0_f32),
+                    text(format!("Button rounding · {:.0} px",self.settings.button_radius)),slider(0.0..=24.0,self.settings.button_radius,Message::ButtonRadius).step(1.0_f32),
+                    text(format!("Input rounding · {:.0} px",self.settings.input_radius)),slider(0.0..=24.0,self.settings.input_radius,Message::InputRadius).step(1.0_f32),
                     checkbox("Panel borders",self.settings.borders).on_toggle(Message::Borders),
                     checkbox("Show sidebar",self.settings.sidebar_visible).on_toggle(Message::SidebarVisible),
                     checkbox("Always show connection status",self.settings.show_status).on_toggle(Message::ShowStatus),
-                    text(format!("Panel opacity · {:.0}%",self.settings.opacity*100.0)),slider(0.65..=1.0,self.settings.opacity,Message::Opacity).step(0.01),
-                    text(format!("Corner radius · {:.0} px",self.settings.radius)),slider(0.0..=24.0,self.settings.radius,Message::Radius).step(1.0),
+                    text(format!("Panel opacity · {:.0}%",self.settings.opacity*100.0)),slider(0.65..=1.0,self.settings.opacity,Message::Opacity).step(0.01_f32),
+                    text(format!("Corner radius · {:.0} px",self.settings.radius)),slider(0.0..=24.0,self.settings.radius,Message::Radius).step(1.0_f32),
                     text("Wallpaper").size(17),text(if self.settings.photo{"A local wallpaper is saved."}else{"PNG, JPEG or WebP · up to 32 MB"}).size(13),
                     row![self.input("Image path",&self.photo_path).on_input(Message::PhotoPath).padding(10).width(Length::Fill),choose].spacing(8),
                     row![import,remove].spacing(8),
                     self.pick(["Cover","Contain","Stretch"].map(str::to_owned).to_vec(),Some(self.settings.photo_fit.clone()),Message::PhotoFit).width(Length::Fill),
-                    text(format!("Photo blur · {:.0} px",self.settings.blur)),slider(0.0..=30.0,self.settings.blur,Message::Blur).step(1.0),
-                    text(format!("Photo dimming · {:.0}%",self.settings.dim*100.0)),slider(0.0..=0.8,self.settings.dim,Message::Dim).step(0.01),
-                    text(format!("Photo saturation · {:.0}%",self.settings.photo_saturation*100.0)),slider(0.0..=1.5,self.settings.photo_saturation,Message::PhotoSaturation).step(0.05),checkbox("Low-power mode (no photo or translucent panels)",self.settings.low_power).on_toggle(Message::LowPower),
+                    text(format!("Photo blur · {:.0} px",self.settings.blur)),slider(0.0..=30.0,self.settings.blur,Message::Blur).step(1.0_f32),
+                    text(format!("Photo dimming · {:.0}%",self.settings.dim*100.0)),slider(0.0..=0.8,self.settings.dim,Message::Dim).step(0.01_f32),
+                    text(format!("Photo saturation · {:.0}%",self.settings.photo_saturation*100.0)),slider(0.0..=1.5,self.settings.photo_saturation,Message::PhotoSaturation).step(0.05_f32),checkbox("Low-power mode (no photo or translucent panels)",self.settings.low_power).on_toggle(Message::LowPower),
                     row![self.btn("Reset appearance").style(self.button_style(1)).on_press(Message::ResetAppearance)].spacing(8)
                 ].spacing(12).into()
             }
