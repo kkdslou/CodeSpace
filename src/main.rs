@@ -109,7 +109,7 @@ struct Space {
     chats:Vec<Chat>, chat_cursor:Option<String>, chat_append:bool, thread:Option<String>, turn:Option<String>, busy:bool,
     approvals:VecDeque<Approval>, proposed:HashMap<String,String>,
     prompt:String, prompt_editor:text_editor::Content, sent_prompt:Option<String>, prompt_epoch:u64,prompt_loading:bool,prompt_notice:String, transcript:String, conversation:chat_ui::Conversation, follow_chat:bool, scroll_latest:bool, activity:activity::Activity, details_follow:bool, details_dirty:bool, details_jump:bool, console_follow:bool, console_dirty:bool, console_jump:bool, output:String, diff:String, streamed:bool,
-    workspace_write:bool, workspace_network:bool, network_confirm:bool, development_mode:bool, development_confirm:bool, tab:Tab, command:String, command_busy:bool, dirty:Option<Instant>,
+    workspace_write:bool, workspace_network:bool, network_confirm:bool, development_mode:bool, development_confirm:bool, permissions_expanded:bool, tab:Tab, command:String, command_busy:bool, dirty:Option<Instant>,
     email:String, workspace_name:String, quota_windows:Vec<(String,f32,String)>, archived:Vec<Chat>, archive_cursor:Option<String>, archive_append:bool, archive_loaded:bool, rename_draft:String, plugins:Vec<chat_ui::Plugin>, plugin_confirm:Option<PluginAction>, plugin_search:String, mcp_servers:Vec<String>, integration_status:String,
     accent_draft:String, base_draft:String,
     ui_theme:Theme, color_target:bool, picker_hsv:[f32;3], window_width:f32, compact_drawer:bool, transcript_limit:usize,
@@ -129,14 +129,14 @@ impl Default for Space {
             status:"Start the local Codex engine.".into(), account:"Not connected".into(), auth_url:None, login_id:None, limits:"Unavailable".into(),
             models:vec![],model:None,effort:None,chats:vec![],chat_cursor:None,chat_append:false,thread:None,turn:None,busy:false,
             approvals:VecDeque::new(),proposed:HashMap::new(),prompt:String::new(),prompt_editor:text_editor::Content::new(),sent_prompt:None,prompt_epoch:0,prompt_loading:false,prompt_notice:String::new(),transcript:String::new(),conversation:chat_ui::Conversation::default(),follow_chat:true,scroll_latest:false,activity:activity::Activity::default(),details_follow:true,details_dirty:false,details_jump:false,console_follow:true,console_dirty:false,console_jump:false,output:String::new(),diff:String::new(),streamed:false,
-            workspace_write:false,workspace_network:false,network_confirm:false,development_mode:false,development_confirm:false,tab:Tab::Chat,command:String::new(),command_busy:false,dirty:None,
+            workspace_write:false,workspace_network:false,network_confirm:false,development_mode:false,development_confirm:false,permissions_expanded:false,tab:Tab::Chat,command:String::new(),command_busy:false,dirty:None,
             email:String::new(),workspace_name:String::new(),quota_windows:vec![],archived:vec![],archive_cursor:None,archive_append:false,archive_loaded:false,rename_draft:String::new(),plugins:vec![],plugin_confirm:None,plugin_search:String::new(),mcp_servers:vec![],integration_status:"Not loaded".into(),
             accent_draft,base_draft,ui_theme,color_target:false,picker_hsv,window_width:1220.0,compact_drawer:false,transcript_limit:history_chunk,section:Section::Appearance,search:String::new(),photo_path:String::new(),photo_handle:None,photo_busy:false,photo_dirty:false,photo_changed:None,picker_busy:false,update_busy:false,update_status:"Checking is enabled by default.".into(),available_update:None,update_installed:false,update_installing:false,model_refresh_at:Instant::now(),model_pages:vec![],model_default:None,model_cursor:None,model_page_count:0 }
     }
 }
 #[derive(Debug, Clone)]
 enum Message {
-    ScrollConsole(f32), LatestConsole, CopyConsole, ToggleActivity, ScrollDetails(f32), LatestDetails, ScrollChat(f32), LatestChat, CopyBubble(String), Zoom(i32), PluginSearch(String), PluginChoose(PluginAction), PluginConfirm, PluginCancel,
+    TogglePermissions, ScrollConsole(f32), LatestConsole, CopyConsole, ToggleActivity, ScrollDetails(f32), LatestDetails, ScrollChat(f32), LatestChat, CopyBubble(String), Zoom(i32), PluginSearch(String), PluginChoose(PluginAction), PluginConfirm, PluginCancel,
     Context(ContextTarget), CloseContext, ContextRename, ContextDraft(String), ContextSave, ContextArchive, ContextDelete, ContextConfirm,
     Binary(String), Project(String), Connect, Disconnect, Tick, Refresh, Login, DeviceLogin, CheckLogin, OpenLogin, CancelLogin, Logout,
     UseProject, Recent(String), NewChat, SelectChat(Chat), Model(Model), Effort(String), Write(bool), Network(bool), NetworkConfirm, NetworkCancel, Development(bool), DevelopmentConfirm, DevelopmentCancel,
@@ -232,7 +232,7 @@ impl Space {
         }
     }
     fn reset_chat(&mut self) {
-        self.prompt_epoch=self.prompt_epoch.wrapping_add(1);self.prompt_loading=false;self.prompt_notice.clear();self.send_on_start=false;self.thread=None;self.turn=None;self.transcript_limit=self.settings.history_chunk;self.rename_draft.clear();self.transcript.clear();self.conversation.clear();self.follow_chat=true;self.scroll_latest=true;self.activity=activity::Activity::default();self.details_follow=true;self.details_dirty=false;self.details_jump=false;self.console_follow=true;self.console_dirty=true;self.console_jump=true;self.output.clear();self.diff.clear();
+        self.prompt_epoch=self.prompt_epoch.wrapping_add(1);self.prompt_loading=false;self.prompt_notice.clear();self.send_on_start=false;self.thread=None;self.turn=None;self.transcript_limit=self.settings.history_chunk;self.rename_draft.clear();self.transcript.clear();self.conversation.clear();self.permissions_expanded=false;self.follow_chat=true;self.scroll_latest=true;self.activity=activity::Activity::default();self.details_follow=true;self.details_dirty=false;self.details_jump=false;self.console_follow=true;self.console_dirty=true;self.console_jump=true;self.output.clear();self.diff.clear();
         self.approvals.clear();self.proposed.clear();self.streamed=false;self.busy=false;
     }
     fn clear_account_context(&mut self){self.context=None;self.mutation_target=None;self.reset_chat();self.chats.clear();self.chat_cursor=None;self.chat_append=false;self.archived.clear();self.archive_cursor=None;self.archive_loaded=false;self.archive_append=false;self.plugins.clear();self.plugin_confirm=None;self.plugin_search.clear();self.mcp_servers.clear();self.integration_status="Not loaded".into();self.quota_windows.clear();self.limits="Unavailable".into();self.models.clear();self.model_pages.clear();self.model_default=None;self.model_cursor=None;self.model_page_count=0;self.model=None;self.effort=None;self.workspace_write=false;self.workspace_network=false;self.network_confirm=false;self.development_mode=false;self.development_confirm=false;self.clear_prompt();self.command.clear();self.search.clear();self.cwd=None;self.roots.clear();self.project_id=None;self.project_name.clear();self.project_roots.clear();self.project_edit=None;self.folder_name.clear();self.project.clear();self.pending.retain(|_,(p,_)|!matches!(p,Pending::List|Pending::Archived|Pending::Plugins|Pending::Mcp|Pending::Models|Pending::Limits));}
@@ -315,7 +315,7 @@ impl Space {
         if self.rpc(Pending::Turn,"turn/start",params){
             self.workspace_network=false;self.network_confirm=false;
             append(&mut self.transcript,&format!("\nYou\n{prompt}\n\nCodex\n"),MAX_TEXT);
-            self.conversation.put(format!("pending-{}",uuid::Uuid::new_v4()),true,prompt.clone());self.follow_chat=true;self.scroll_latest=true;
+            self.conversation.set_turn(None);self.conversation.put(format!("pending-{}",uuid::Uuid::new_v4()),true,prompt.clone());self.follow_chat=true;self.scroll_latest=true;
             self.clear_prompt();self.sent_prompt=Some(prompt);self.busy=true;self.streamed=false;self.status="Working…".into();self.diff.clear();self.activity.begin();self.details_dirty=true;self.details_follow=true;self.details_jump=self.activity.expanded;self.console_dirty=true;self.console_follow=true;self.console_jump=true;append(&mut self.output,"\n--- New turn ---\n",MAX_LOG);
         }
     }
@@ -504,6 +504,7 @@ impl Space {
             Message::ScrollConsole(y)=>{if !self.console_jump{self.console_follow=y>=0.97;}},
             Message::LatestConsole=>{self.console_follow=true;self.console_jump=true;},
             Message::CopyConsole=>return iced::clipboard::write(self.output.clone()),
+            Message::TogglePermissions=>self.permissions_expanded=!self.permissions_expanded,
             Message::ToggleActivity=>{self.activity.expanded=!self.activity.expanded;if self.activity.expanded{self.details_follow=true;self.details_jump=true;}else{self.details_jump=false;}},
             Message::ScrollDetails(y)=>{if !self.details_jump{self.details_follow=y>=0.97;}},
             Message::LatestDetails=>{self.details_follow=true;self.details_jump=true;},
@@ -883,7 +884,7 @@ impl Space {
                 self.busy=false;self.conversation.turns(&r["data"],true);self.activity.history(&r["data"],true);self.restore_console(&r["data"],true);self.follow_chat=true;self.scroll_latest=true;
                 if let Some(turns)=r["data"].as_array(){ for turn in turns.iter().rev(){if let Some(items)=turn["items"].as_array(){for item in items {append(&mut self.transcript,&item_text(item),MAX_TEXT);}}}}
             }
-            Pending::Turn=>{self.sent_prompt=None;if self.busy {self.turn=r["turn"]["id"].as_str().map(str::to_owned);}}
+            Pending::Turn=>{self.sent_prompt=None;if self.busy {self.turn=r["turn"]["id"].as_str().map(str::to_owned);self.conversation.set_turn(self.turn.as_deref());}}
             Pending::Stop=>self.status="Interrupt requested.".into(),
             Pending::Command=>{
                 self.command_busy=false;
@@ -977,8 +978,8 @@ impl Space {
         if self.thread.is_none() || p["threadId"].as_str()!=self.thread.as_deref(){return;}
         if matches!(method,"turn/started"|"turn/plan/updated"|"item/started"|"item/completed"|"item/mcpToolCall/progress"|"turn/completed"){self.details_dirty=true;}
         match method {
-            "turn/started"=>{self.turn=p["turn"]["id"].as_str().map(str::to_owned);self.busy=true;if self.activity.started.is_none(){self.activity.begin();}self.activity.outcome="Processing".into();}
-            "item/agentMessage/delta"=>{append(&mut self.transcript,field(p,"delta"),MAX_TEXT);self.conversation.delta(field(p,"itemId"),field(p,"delta"));self.streamed=true;}
+            "turn/started"=>{self.turn=p["turn"]["id"].as_str().map(str::to_owned);self.conversation.set_turn(self.turn.as_deref());self.busy=true;if self.activity.started.is_none(){self.activity.begin();}self.activity.outcome="Processing".into();}
+            "item/agentMessage/delta"=>{if let Some(id)=p["turnId"].as_str(){self.conversation.set_turn(Some(id));}append(&mut self.transcript,field(p,"delta"),MAX_TEXT);self.conversation.delta(field(p,"itemId"),field(p,"delta"));self.streamed=true;}
             "item/commandExecution/outputDelta"=>{append(&mut self.output,field(p,"delta"),MAX_LOG);self.console_dirty=true;},
             "turn/plan/updated"=>self.activity.update_plan(p),
             "item/mcpToolCall/progress"=>self.activity.progress(field(p,"itemId"),field(p,"message")),
@@ -995,7 +996,7 @@ impl Space {
                 }
             }
             "item/completed"=>{
-                let item=&p["item"];self.conversation.item(item);self.activity.item(item,true);
+                if let Some(id)=p["turnId"].as_str(){self.conversation.set_turn(Some(id));}let item=&p["item"];self.conversation.item(item);self.activity.item(item,true);
                 match field(item,"type") {
                     "agentMessage" if !self.streamed=>append(&mut self.transcript,field(item,"text"),MAX_TEXT),
                     "agentMessage"=>append(&mut self.transcript,"\n",MAX_TEXT),
@@ -1330,7 +1331,7 @@ impl Space {
         let title=if !self.approvals.is_empty(){"Waiting for approval".into()}else if self.command_busy{"Running console command".into()}else if self.activity.outcome.is_empty(){"Waiting for Codex".into()}else{self.activity.outcome.clone()};
         let time=self.activity.started.map(|t|{let s=t.elapsed().as_secs();format!(" · {}m {:02}s",s/60,s%60)}).unwrap_or_default();
         let count=self.activity.entries.len();
-        let mut body=column![row![text(format!("{}{}",if active{title}else{"Activity".into()},time)).size(14).width(Length::Fill),self.btn(if self.activity.expanded{"Hide details"}else{"Details"}).style(self.button_style(2)).on_press(Message::ToggleActivity),self.btn("Console").style(self.button_style(2)).on_press(Message::Tab(Tab::Terminal))].spacing(5).wrap()].spacing(6);
+        let mut body=column![row![text(format!("{}{} · {} actions",if active{title}else{"Activity".into()},time,count)).size(12).width(Length::Fill),self.btn(if self.activity.expanded{"Hide details"}else{"Details"}).padding([4,7]).style(self.button_style(2)).on_press(Message::ToggleActivity),self.btn("Console").padding([4,7]).style(self.button_style(2)).on_press(Message::Tab(Tab::Terminal))].spacing(5)].spacing(4);
         if self.activity.expanded{
             let mut details=column![].spacing(6);
             if !self.activity.explanation.is_empty(){details=details.push(text(&self.activity.explanation).size(12));}
@@ -1341,47 +1342,57 @@ impl Space {
                 if !e.detail.is_empty(){details=details.push(text(&e.detail).size(11));}
             }
             body=body.push(row![iced::widget::Space::with_width(Length::Fill),self.btn("Latest").style(self.button_style(2)).on_press(Message::LatestDetails)].spacing(4)).push(scrollable(details).id(iced::widget::scrollable::Id::new("activity-details")).on_scroll(|v|Message::ScrollDetails(v.relative_offset().y)).height(Length::Fixed(150.0)));
-        }else if let Some(e)=self.activity.entries.iter().rev().find(|e|e.state=="running").or_else(||self.activity.entries.last()){
-            body=body.push(text(format!("{} · {} · {} actions",e.title,e.state,count)).size(11));
-            if !e.detail.is_empty(){body=body.push(text(e.detail.lines().next().unwrap_or("").chars().take(150).collect::<String>()).size(11));}
         }
-        self.panel(body,Length::Fill).into()
+        self.panel(body,Length::Fill).padding(6).into()
     }
     fn view(&self)->Element<'_,Message> {
         if self.update_installing{return container(column![text("Updating CodeSpace").size(28),text(&self.update_status).size(15),text("The window will restart automatically after verification.").size(13)].spacing(14)).center_x(Length::Fill).center_y(Length::Fill).into();}
-        let mut new_chat=self.btn("+ New chat").padding(12).width(Length::Fill);if self.project_switch_allowed(){new_chat=new_chat.on_press(Message::NewChat);}
-        let general=self.btn("General chat").width(Length::Fill).style(self.button_style(if self.roots.is_empty(){1}else{2}));
-        let general=if self.project_switch_allowed(){general.on_press(Message::GeneralChat)}else{general};
-        let mut sidebar=column![text("CodeSpace").size(25),new_chat,general,self.btn("Projects").width(Length::Fill).style(self.button_style(1)).on_press(Message::Tab(Tab::Projects))].spacing(8);
-        let mut plist=column![].spacing(4);
-        if self.account_verified{for p in self.settings.projects[self.settings.active_profile].iter().filter(|p|!p.archived){
-            let mut b=self.btn(text(&p.name).size(13)).width(Length::Fill).style(self.button_style(if self.project_id.as_ref()==Some(&p.id){1}else{2}));
-            if self.project_switch_allowed(){b=b.on_press(Message::OpenProject(p.id.clone()));}plist=plist.push(self.context_row(b,ContextTarget::Project(p.id.clone())));
-        }}
-        if self.account_verified&&self.settings.projects[self.settings.active_profile].iter().any(|p|!p.archived){sidebar=sidebar.push(scrollable(plist).height(Length::Fixed(110.0)));}
-        sidebar=sidebar.push(self.input("Search chats",&self.search).padding(10).on_input(Message::Search));
-        let mut chats=column![].spacing(4);
+        let mut new_chat=self.btn("+ New chat").padding([7,10]).width(Length::Fill);if self.project_switch_allowed(){new_chat=new_chat.on_press(Message::NewChat);}
+        let mut sidebar=column![text("CodeSpace").size(23),new_chat,self.input("Search chats",&self.search).padding(6).on_input(Message::Search)].spacing(7);
+        let mut navigation=column![].spacing(4);
+        navigation=navigation.push(row![text("Projects").size(12).width(Length::Fill),self.btn("+").padding([3,7]).style(self.button_style(2)).on_press(Message::NewProject)].spacing(3));
+        if self.account_verified{
+            for p in self.settings.projects[self.settings.active_profile].iter().filter(|p|!p.archived){
+                let active=self.project_id.as_ref()==Some(&p.id);
+                let mut b=self.btn(text(format!("{}{}",if active{"▸ "}else{""},chat_ui::short_title(&p.name,28))).size(13)).padding([6,8]).width(Length::Fill).style(self.button_style(if active{1}else{2}));
+                if self.project_switch_allowed(){b=b.on_press(Message::OpenProject(p.id.clone()));}
+                navigation=navigation.push(self.context_row(b,ContextTarget::Project(p.id.clone())));
+            }
+            if !self.settings.projects[self.settings.active_profile].iter().any(|p|!p.archived){navigation=navigation.push(text("No projects").size(11));}
+        }
+        let mut general=self.btn("General").padding([3,5]).style(self.button_style(if self.roots.is_empty(){1}else{2}));
+        if self.project_switch_allowed(){general=general.on_press(Message::GeneralChat);}
+        let mut refresh=self.btn("Refresh").padding([3,5]).style(self.button_style(2));if self.can_open_chat(){refresh=refresh.on_press(Message::RefreshChats);}
+        navigation=navigation.push(row![text("Chats").size(12).width(Length::Fill),general,refresh].spacing(3));
         let search=self.search.to_lowercase();
+        let mut shown=0;
         for c in &self.chats {
             if !search.is_empty()&&!c.label.to_lowercase().contains(&search){continue;}
+            shown+=1;
             let active=self.thread.as_deref()==Some(c.id.as_str());
-            let mut b=self.btn(text(&c.label).size(13)).padding(10).width(Length::Fill).style(self.button_style(if active{1}else{2}));
-            if self.can_open_chat(){b=b.on_press(Message::SelectChat(c.clone()));}chats=chats.push(self.context_row(b,ContextTarget::Chat(c.id.clone())));
+            let title=chat_ui::short_title(&c.label,29);
+            // Different thread IDs can have identical previews; never silently discard them.
+            let duplicate=self.chats.iter().any(|other|other.id!=c.id&&chat_ui::short_title(&other.label,29)==title);
+            let label=if duplicate{let suffix=c.id.chars().rev().take(4).collect::<Vec<_>>().into_iter().rev().collect::<String>();format!("{} · {}",chat_ui::short_title(&c.label,21),suffix)}else{title};
+            let mut b=self.btn(text(label).size(13)).padding([6,8]).width(Length::Fill).style(self.button_style(if active{1}else{2}));
+            if self.can_open_chat(){b=b.on_press(Message::SelectChat(c.clone()));}navigation=navigation.push(self.context_row(b,ContextTarget::Chat(c.id.clone())));
         }
-        if self.chat_cursor.is_some(){let mut more=self.btn("Load more chats");if self.can_open_chat(){more=more.on_press(Message::MoreChats);}chats=chats.push(more);}
-        let mut refresh=self.btn("Refresh local chats").style(self.button_style(1));if self.can_open_chat(){refresh=refresh.on_press(Message::RefreshChats);}
-        sidebar=sidebar.push(row![refresh,self.btn("Cloud").style(self.button_style(2)).on_press(Message::OpenCloudCodex)].spacing(6).wrap()).push(scrollable(chats).height(Length::Fill))
+        if shown==0&&self.account_verified{navigation=navigation.push(text(if search.is_empty(){"No chats"}else{"No matching chats"}).size(11));}
+        if self.chat_cursor.is_some(){let mut more=self.btn("Load more").padding([4,7]).style(self.button_style(2));if self.can_open_chat(){more=more.on_press(Message::MoreChats);}navigation=navigation.push(more);}
+        sidebar=sidebar.push(scrollable(navigation).height(Length::Fill))
+            .push(row![self.btn("Cloud ↗").padding([3,6]).style(self.button_style(2)).on_press(Message::OpenCloudCodex),self.btn("Archive").padding([3,6]).style(self.button_style(2)).on_press(Message::Section(Section::Archive))].spacing(5))
             .push(self.sidebar_limits())
-            .push(row![self.btn(text(self.active_name()).size(13)).style(self.button_style(2)).width(Length::Fill).on_press(Message::Section(Section::Account)),self.btn("Settings").style(self.button_style(1)).on_press(Message::Section(Section::Appearance))].spacing(6));
+            .push(row![self.btn(text(self.active_name()).size(12)).padding([5,6]).style(self.button_style(2)).width(Length::Fill).on_press(Message::Section(Section::Account)),self.btn("Settings").padding([5,6]).style(self.button_style(1)).on_press(Message::Section(Section::Appearance))].spacing(5));
         let compact=self.compact();
         let sidebar=self.panel(sidebar,if compact{Length::Fill}else{Length::Fixed(self.settings.sidebar_width)}).height(Length::Fill);
         let mut tabs=row![self.btn("☰").style(self.button_style(2)).on_press(Message::ToggleSidebar)].spacing(6);
         if self.tab==Tab::Settings {tabs=tabs.push(self.btn("Back to chat").style(self.button_style(1)).on_press(Message::Tab(Tab::Chat)));}
         else {tabs=tabs.push(self.nav("Chat",Tab::Chat)).push(self.nav("Projects",Tab::Projects));if !self.roots.is_empty(){tabs=tabs.push(self.nav("Changes",Tab::Changes));}if self.settings.show_console{tabs=tabs.push(self.nav("Console",Tab::Terminal));}}
         tabs=tabs.push(self.btn("−").style(self.button_style(2)).on_press(Message::Zoom(-10))).push(self.btn(text(format!("{:.0}%",self.settings.ui_scale*100.0))).style(self.button_style(2)).on_press(Message::Zoom(0))).push(self.btn("+").style(self.button_style(2)).on_press(Message::Zoom(10)));
-        let mut center=column![tabs.wrap()].spacing(self.settings.spacing).width(Length::Fill).height(Length::Fill);
+        let mut center=column![tabs.wrap()].spacing(self.settings.spacing.min(8.0)).width(Length::Fill).height(Length::Fill);
         let quiet=matches!(self.status.as_str(),"Engine connected."|"Chat ready."|"Turn: completed"|"Project selected. Start or resume a chat."|"Start the local Codex engine.");
         if self.settings.show_status||!quiet {center=center.push(text(&self.status).size(12));}
+        if self.tab==Tab::Chat&&self.account_verified{let scope=self.project_id.as_ref().and_then(|id|self.settings.projects[self.settings.active_profile].iter().find(|p|&p.id==id)).map(|p|format!("Project: {}",p.name)).unwrap_or_else(||if self.roots.is_empty(){"General chat".into()}else{"Local workspace".into()});center=center.push(text(scope).size(11));}
         if let Some(a)=self.approvals.front(){
             let mut yes=self.btn("Approve once");if a.allow&&self.account_verified&&self.workspace_write&&projects::write_safe(&self.roots){yes=yes.on_press(Message::Approve(a.id.clone(),true));}
             let actions=if a.allow{row![yes,self.btn("Decline").style(self.button_style(1)).on_press(Message::Approve(a.id.clone(),false))].spacing(8)}
@@ -1396,20 +1407,21 @@ impl Space {
                     center=center.push(self.panel(container(start).center_x(Length::Fill).center_y(Length::Fill),Length::Fill).height(Length::Fill));
                 }else{
                     let mut tools=row![].spacing(6);
-                    let count=self.conversation.items.len();
+                    let display=self.conversation.display_items();
+                    let count=display.len();
                     let mut bytes=0usize;let mut start=count;
-                    for (i,item) in self.conversation.items.iter().enumerate().rev(){bytes+=item.text.len();start=i;if bytes>=self.transcript_limit{break;}}
+                    for (i,item) in display.iter().enumerate().rev(){bytes+=item.text.len();start=i;if bytes>=self.transcript_limit{break;}}
                     if start>0{tools=tools.push(self.btn("Show earlier").style(self.button_style(1)).on_press(Message::MoreHistory));}
                     tools=tools.push(iced::widget::Space::with_width(Length::Fill)).push(self.btn("Latest ↓").style(self.button_style(1)).on_press(Message::LatestChat));
                     if self.settings.show_copy{tools=tools.push(self.btn("Copy").style(self.button_style(1)).on_press(Message::CopyChat));}
                     let mut messages=column![].spacing(14).width(Length::Fill);
                     let dark=appearance::dark(&self.settings.background);let accent=appearance::accent(&self.settings.accent);
-                    for item in &self.conversation.items[start..]{
+                    for item in display.into_iter().skip(start){
                         let user=item.user;
                         let surface=if user{if dark{Color::from_rgb(0.19+accent.r*0.12,0.12+accent.g*0.12,0.12+accent.b*0.12)}else{Color::from_rgb(0.94+accent.r*0.03,0.89+accent.g*0.03,0.89+accent.b*0.03)}}else if dark{Color::from_rgb8(35,36,40)}else{Color::from_rgb8(244,245,247)};
                         let radius=self.settings.radius;
                         let copy=self.btn("Copy").style(self.button_style(2)).padding(4).on_press(Message::CopyBubble(item.text.clone()));
-                        let bubble=container(column![row![text(if user{"You"}else{"Codex"}).size(12),iced::widget::Space::with_width(Length::Fill),copy].spacing(4),text(&item.text).size(self.settings.chat_size).font(if self.settings.font_family=="Monospace"{iced::Font::MONOSPACE}else{iced::Font::DEFAULT})].spacing(6)).padding(12).width(Length::FillPortion(8)).style(move |_|container::Style{background:Some(surface.into()),border:iced::Border{radius:radius.into(),..Default::default()},text_color:Some(if dark{Color::WHITE}else{Color::from_rgb8(29,33,41)}),..Default::default()});
+                        let bubble=container(column![row![text(if user{"You"}else{"Codex"}).size(12),iced::widget::Space::with_width(Length::Fill),copy].spacing(4),text(item.text).size(self.settings.chat_size).font(if self.settings.font_family=="Monospace"{iced::Font::MONOSPACE}else{iced::Font::DEFAULT})].spacing(6)).padding(12).width(Length::FillPortion(8)).style(move |_|container::Style{background:Some(surface.into()),border:iced::Border{radius:radius.into(),..Default::default()},text_color:Some(if dark{Color::WHITE}else{Color::from_rgb8(29,33,41)}),..Default::default()});
                         let spacer=iced::widget::Space::with_width(Length::FillPortion(2));
                         messages=messages.push(if user{row![spacer,bubble]}else{row![bubble,spacer]});
                     }
@@ -1417,13 +1429,13 @@ impl Space {
                 }
                 if self.account_verified&&(self.busy||!self.activity.entries.is_empty()||!self.activity.plan.is_empty()){center=center.push(self.activity_view());}
                 let efforts=self.model.as_ref().map(|m|m.efforts.clone()).unwrap_or_default();
-                let model=self.pick(self.models.clone(),self.model.clone(),Message::Model).placeholder("Default model").width(Length::Fill);
-                let effort=self.pick(efforts,self.effort.clone(),Message::Effort).placeholder("Default effort").width(Length::Fill);
-                let mut send=self.btn("Send").padding(13);if self.project_ready()&&!self.prompt.trim().is_empty(){send=send.on_press(Message::Send);}
-                let mut stop=self.btn("Stop").style(self.button_style(1)).padding(13);if self.turn.is_some(){stop=stop.on_press(Message::Stop);}
+                let model=self.pick(self.models.clone(),self.model.clone(),Message::Model).padding([4,7]).placeholder("Default model").width(Length::Fill);
+                let effort=self.pick(efforts,self.effort.clone(),Message::Effort).padding([4,7]).placeholder("Default effort").width(Length::Fill);
+                let mut send=self.btn("Send").padding([5,12]);if self.project_ready()&&!self.prompt.trim().is_empty(){send=send.on_press(Message::Send);}
+                let mut stop=self.btn("Stop").style(self.button_style(1)).padding([5,9]);if self.turn.is_some(){stop=stop.on_press(Message::Stop);}
                 let radius=self.settings.input_radius;
-                let height=(self.prompt_editor.line_count().clamp(3,9) as f32*20.0+22.0).min(202.0);
-                let mut composer=text_editor(&self.prompt_editor).placeholder(if self.roots.is_empty(){"Message Codex…"}else{"Describe your task…"}).height(Length::Fixed(height)).padding(10).size(self.settings.chat_size).style(move|theme,status|{let mut s=text_editor::default(theme,status);s.border.radius=radius.into();s});
+                let height=(self.prompt_editor.line_count().clamp(1,5) as f32*18.0+18.0).clamp(38.0,108.0);
+                let mut composer=text_editor(&self.prompt_editor).placeholder(if self.roots.is_empty(){"Message Codex…"}else{"Describe your task…"}).height(Length::Fixed(height)).padding(6).size(self.settings.chat_size).style(move|theme,status|{let mut s=text_editor::default(theme,status);s.border.radius=radius.into();s});
                 if self.can_edit_prompt(){composer=composer.on_action(Message::PromptEdit).key_binding(|event|{
                     use iced::keyboard::{Key,key::Named};
                     if event.status==text_editor::Status::Focused{
@@ -1435,16 +1447,25 @@ impl Space {
                     }
                     text_editor::Binding::from_key_press(event)
                 });}
-                let mut paste=self.btn("Paste").style(self.button_style(1));let mut load=self.btn("Load text…").style(self.button_style(1));
+                let mut paste=self.btn("Paste").padding([4,7]).style(self.button_style(2));let mut load=self.btn("Load text").padding([4,7]).style(self.button_style(2));
                 if self.can_edit_prompt(){paste=paste.on_press(Message::PastePrompt);load=load.on_press(Message::LoadPrompt);}
-                let notice=if !self.prompt_notice.is_empty(){self.prompt_notice.as_str()}else if self.busy{"Codex is working. You can prepare the next message when submission completes."}else{"Enter to send · Shift+Enter for a new line"};
-                if self.account_verified{center=center.push(self.panel(column![
-                    if self.settings.show_model_picker{column![row![model,effort].spacing(8)]}else{column![]},
-                    composer,
-                    row![paste,load,iced::widget::Space::with_width(Length::Fill),text(format!("{:.1} / 512 KiB",self.prompt.len() as f32/1024.0)).size(11),send,stop].spacing(6).wrap(),
-                    text(notice).size(11),
-                    if self.roots.is_empty(){column![]}else{column![self.permission_controls()]}
-                ].spacing(10),Length::Fill));}
+                let mut composer_panel=column![].spacing(5);
+                if self.settings.show_model_picker{composer_panel=composer_panel.push(row![model,effort].spacing(5));}
+                composer_panel=composer_panel.push(composer);
+                let mut actions=row![paste,load].spacing(4);
+                if !self.roots.is_empty(){
+                    let scope=if self.development_mode{"Dev mode"}else if self.workspace_write{"Write"}else{"Read-only"};
+                    actions=actions.push(self.btn(text(format!("{scope} {}",if self.permissions_expanded{"▴"}else{"▾"})).size(12)).padding([4,6]).style(self.button_style(1)).on_press(Message::TogglePermissions));
+                }
+                let count=text(format!("{:.1}/512 KiB",self.prompt.len() as f32/1024.0)).size(10);
+                if compact{
+                    composer_panel=composer_panel.push(actions.wrap()).push(row![count,iced::widget::Space::with_width(Length::Fill),send,stop].spacing(5));
+                }else{
+                    composer_panel=composer_panel.push(actions.push(iced::widget::Space::with_width(Length::Fill)).push(count).push(send).push(stop));
+                }
+                if !self.prompt_notice.is_empty(){composer_panel=composer_panel.push(text(&self.prompt_notice).size(11));}
+                if !self.roots.is_empty()&&(self.permissions_expanded||self.development_confirm||self.network_confirm){composer_panel=composer_panel.push(self.permission_controls());}
+                if self.account_verified{center=center.push(self.panel(composer_panel,Length::Fill).padding(7));}
             }
             Tab::Projects=>center=center.push(self.projects_view()),
             Tab::Changes=>{
